@@ -1,54 +1,23 @@
 // Unidades instanciadas (infantaria, tanques por peça, carcaças) e marcadores sobre o terreno.
 import * as THREE from 'three';
 import { CONFIG } from '../core/config.js';
+import { tankGeometries, HULL_TOP } from './tankmodel.js';
 import { TEAM_HEX, mergeParts, box, dynamicInstances, commit, groundNormal } from './util.js';
 
 const INF_CAP = (CONFIG.cap.infantry + 4) * 2;
 const TANK_CAP = (CONFIG.cap.tank + 2) * 2;
 const FALLEN = 24, FALLEN_TIME = 12;
-const INF_SCALE = 1.25; // um pouco maior que o real para ler bem na mesa
+const INF_SCALE = 1.0;
 const WRECKS = 8;
-const HULL_TOP = 1.75;
 
-function geometries() {
-  const infantry = mergeParts([
-    [new THREE.CylinderGeometry(0.72, 0.82, 0.22, 10).translate(0, 0.11, 0), 0xffffff],
-    [new THREE.CylinderGeometry(0.3, 0.52, 1.15, 7).translate(0, 0.8, 0), 0xdcdcdc],
-    [new THREE.IcosahedronGeometry(0.42, 0).translate(0, 1.68, 0), 0xffffff],
-    [new THREE.CylinderGeometry(0.46, 0.5, 0.16, 7).translate(0, 1.93, 0), 0x777777],
-    [box(0.16, 0.18, 1.3, 0.38, 1.1, 0.45), 0x222222],
+// Soldado: um ponto 2D chapado no chão, na cor do time, com contorno claro e borda escura.
+function dotGeometry() {
+  const flat = (g) => g.rotateX(-Math.PI / 2);
+  return mergeParts([
+    [flat(new THREE.CircleGeometry(0.66, 20)), 0xffffff],
+    [flat(new THREE.RingGeometry(0.66, 0.84, 20)).translate(0, 0.01, 0), 0xf2f6ff],
+    [flat(new THREE.RingGeometry(0.84, 1.0, 20)).translate(0, 0.01, 0), 0x0c0c10],
   ]);
-  const parts = [];
-  for (const s of [-1, 1]) {
-    parts.push([box(0.85, 0.75, 4.1, s * 1.18, 0.55, 0), 0x3a3a38]);
-    for (const z of [-2.05, 2.05]) {
-      parts.push([new THREE.CylinderGeometry(0.38, 0.38, 0.85, 8).rotateZ(Math.PI / 2).translate(s * 1.18, 0.55, z), 0x3a3a38]);
-    }
-    for (const z of [-1.4, 0, 1.4]) {
-      parts.push([new THREE.CylinderGeometry(0.3, 0.3, 0.12, 8).rotateZ(Math.PI / 2).translate(s * 1.63, 0.5, z), 0x8a8a84]);
-    }
-    parts.push([box(1.0, 0.14, 4.5, s * 1.18, 1.02, 0), 0xbdbdbd]);
-  }
-  const hullBox = box(2.3, 0.9, 4.3, 0, 1.25, 0);
-  // frente inclinada: recua o topo dianteiro
-  const p = hullBox.attributes.position;
-  for (let i = 0; i < p.count; i++) if (p.getY(i) > 1.25 && p.getZ(i) > 0) p.setZ(i, p.getZ(i) - 0.9);
-  hullBox.computeVertexNormals();
-  parts.push([hullBox, 0xffffff]);
-  parts.push([box(1.6, 0.2, 0.9, 0, 1.75, -1.55), 0x8f8f8f]);
-  const hull = mergeParts(parts);
-  const turret = mergeParts([
-    [new THREE.CylinderGeometry(0.95, 1.3, 0.85, 8).scale(1, 1, 1.15).translate(0, 0.42, -0.1), 0xf4f4f4],
-    [box(1.2, 0.5, 0.7, 0, 0.45, -1.45), 0xc8c8c8],
-    [new THREE.CylinderGeometry(0.4, 0.45, 0.28, 8).translate(-0.35, 0.97, -0.35), 0x999999],
-    [box(0.8, 0.55, 0.4, 0, 0.45, 1.3), 0x777777],
-    [box(0.06, 1.6, 0.06, 0.65, 1.6, -1.3), 0x222222],
-  ]);
-  const barrel = mergeParts([
-    [new THREE.CylinderGeometry(0.17, 0.21, 3.0, 8).rotateX(Math.PI / 2).translate(0, 0.45, 2.8), 0x9a9a9a],
-    [new THREE.CylinderGeometry(0.27, 0.27, 0.45, 8).rotateX(Math.PI / 2).translate(0, 0.45, 4.35), 0x555555],
-  ]);
-  return { infantry, hull, turret, barrel };
 }
 
 function healthBars() {
@@ -82,9 +51,15 @@ function healthBars() {
 
 export function createUnits(terrain, fx) {
   const group = new THREE.Group();
-  const geo = geometries();
+  const geo = tankGeometries();
   const lambert = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
-  const infantry = dynamicInstances(geo.infantry, lambert, INF_CAP + FALLEN);
+  const dotMat = { vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 };
+  const infantry = dynamicInstances(dotGeometry(), new THREE.MeshBasicMaterial(dotMat), INF_CAP + FALLEN);
+  // o mesmo ponto, fraco, por cima de tudo: não some atrás de árvores e morros
+  const ghost = dynamicInstances(infantry.geometry, new THREE.MeshBasicMaterial({ ...dotMat, transparent: true, opacity: 0.25, depthTest: false, depthWrite: false }), INF_CAP + FALLEN);
+  ghost.instanceMatrix = infantry.instanceMatrix;
+  ghost.instanceColor = infantry.instanceColor;
+  ghost.renderOrder = 3;
   const hull = dynamicInstances(geo.hull, lambert, TANK_CAP + WRECKS);
   const turret = dynamicInstances(geo.turret, lambert, TANK_CAP + WRECKS);
   const barrel = dynamicInstances(geo.barrel, lambert, TANK_CAP + WRECKS);
@@ -99,7 +74,7 @@ export function createUnits(terrain, fx) {
   const selRings = dynamicInstances(mergeParts(dashes), new THREE.MeshBasicMaterial({
     side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -5, polygonOffsetUnits: -5,
   }), INF_CAP + TANK_CAP);
-  group.add(infantry, hull, turret, barrel, rings, selRings, bars.mesh);
+  group.add(infantry, ghost, hull, turret, barrel, rings, selRings, bars.mesh);
 
   // círculo de arraste: fita que acompanha o relevo
   const SEG = 72;
@@ -120,7 +95,7 @@ export function createUnits(terrain, fx) {
 
   const colors = {
     blue: new THREE.Color(TEAM_HEX.blue), red: new THREE.Color(TEAM_HEX.red),
-    tankBlue: new THREE.Color(0x3b6fd0), tankRed: new THREE.Color(0xc9463c),
+    tankBlue: new THREE.Color(0x5a92f4), tankRed: new THREE.Color(0xe65a4a),
     selected: new THREE.Color(0xfff27a), hoverOwn: new THREE.Color(0x9ff4ff), hoverEnemy: new THREE.Color(0xff6a3d),
     move: new THREE.Color(0x7dff8a), attack: new THREE.Color(0xff5040),
     wreck: new THREE.Color(0x26211d), fallenBlue: new THREE.Color(0x1c3058), fallenRed: new THREE.Color(0x52201c),
@@ -153,12 +128,11 @@ export function createUnits(terrain, fx) {
     selRings.setColorAt(nSel++, colors.selected);
   }
 
-  function addInfantry(x, z, yaw, color, lying) {
+  function addInfantry(x, z, color, dead) {
     if (nInf >= infantry.instanceMatrix.count) return;
-    pos.set(x, terrain.heightAt(x, z) + (lying ? 0.3 : 0), z);
-    q.setFromAxisAngle(up, yaw);
-    if (lying) q.multiply(qYaw.setFromAxisAngle(off.set(1, 0, 0), -Math.PI / 2));
-    infantry.setMatrixAt(nInf, m.compose(pos, q, scl.setScalar(size * INF_SCALE * (lying ? 0.85 : 1))));
+    q.setFromUnitVectors(up, groundNormal(terrain, x, z, normal));
+    pos.set(x, terrain.heightAt(x, z) + 0.35, z);
+    infantry.setMatrixAt(nInf, m.compose(pos, q, scl.setScalar(size * INF_SCALE * (dead ? 0.6 : 1))));
     infantry.setColorAt(nInf++, color);
   }
 
@@ -211,13 +185,13 @@ export function createUnits(terrain, fx) {
         fx.damageSmoke(v.x, terrain.heightAt(v.x, v.z) + 2.6, v.z);
       }
     } else {
-      addInfantry(v.x, v.z, v.heading, colors[u.team], false);
+      addInfantry(v.x, v.z, colors[u.team], false);
     }
     const radius = (tank ? 3.5 : 1.6) * size;
     if (selected && selected.has(u.id)) selectionRing(v.x, v.z, radius);
     if (hover === u.id) ring(v.x, v.z, radius * 1.3, own ? colors.hoverOwn : colors.hoverEnemy, 0.35);
     if (u.hp < u.maxHp) {
-      addBar(v.x, terrain.heightAt(v.x, v.z) + (tank ? 4.6 : 3.5) * size, v.z, (tank ? 4 : 1.8) * size, Math.max(0, u.hp / u.maxHp));
+      addBar(v.x, terrain.heightAt(v.x, v.z) + (tank ? 4.6 : 1.8) * size, v.z, (tank ? 4 : 1.8) * size, Math.max(0, u.hp / u.maxHp));
     }
   }
 
@@ -254,7 +228,7 @@ export function createUnits(terrain, fx) {
       for (const f of fallen) {
         if (f.age >= FALLEN_TIME) continue;
         f.age += dt;
-        addInfantry(f.x, f.z, f.yaw, f.team === 'blue' ? colors.fallenBlue : colors.fallenRed, true);
+        addInfantry(f.x, f.z, f.team === 'blue' ? colors.fallenBlue : colors.fallenRed, true);
       }
       for (const w of wrecks) {
         if (!w.on) continue;
@@ -275,6 +249,7 @@ export function createUnits(terrain, fx) {
       }
 
       commit(infantry, nInf);
+      commit(ghost, nInf);
       commit(hull, nTank); commit(turret, nTank); commit(barrel, nTank);
       commit(rings, nRing);
       commit(selRings, nSel);

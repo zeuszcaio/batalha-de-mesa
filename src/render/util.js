@@ -16,7 +16,7 @@ export function mulberry32(seed) {
 
 // Junta geometrias em uma só (posição, normal, cor). parts: [geometria, corHex]. Libera as originais.
 export function mergeParts(parts) {
-  const pos = [], nor = [], col = [];
+  const pos = [], nor = [], col = [], uvs = [];
   const c = new THREE.Color();
   for (const [geo, hex] of parts) {
     const g = geo.index ? geo.toNonIndexed() : geo;
@@ -27,6 +27,8 @@ export function mergeParts(parts) {
       nor.push(n[i], n[i + 1], n[i + 2]);
       col.push(c.r, c.g, c.b);
     }
+    const uv = g.attributes.uv?.array;
+    for (let i = 0; i < p.length / 3; i++) uvs.push(uv ? uv[i * 2] : 0, uv ? uv[i * 2 + 1] : 0);
     if (g !== geo) g.dispose();
     geo.dispose();
   }
@@ -34,6 +36,7 @@ export function mergeParts(parts) {
   out.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   out.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
   out.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  out.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   return out;
 }
 

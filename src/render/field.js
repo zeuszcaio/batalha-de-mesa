@@ -56,8 +56,8 @@ export function createFieldRenderer(terrain) {
   const group = new THREE.Group();
   group.userData.baseDepth = BASE_DEPTH; // u abaixo de y=0 ocupadas pela moldura
 
-  const hemi = new THREE.HemisphereLight(0xe8f2ff, 0x6a5a44, 1.7);
-  const sun = new THREE.DirectionalLight(0xfff0d8, 1.6);
+  const hemi = new THREE.HemisphereLight(0xeef5ff, 0x8a785c, 2.1);
+  const sun = new THREE.DirectionalLight(0xfff0d8, 1.9);
   sun.position.set(-55, 65, 45);
   group.add(hemi, sun, sun.target);
 
@@ -121,7 +121,7 @@ export function createFieldRenderer(terrain) {
       const free = (x) => { if (x && !done.has(x)) { done.add(x); x.dispose(); } };
       group.traverse((o) => {
         if (o.isSprite) { free(o.material.map); free(o.material); return; }
-        if (o.isMesh) { free(o.geometry); free(o.material); }
+        if (o.isMesh) { free(o.geometry); free(o.material.map); free(o.material); }
         if (o.isInstancedMesh) o.dispose();
       });
       free(scenery.texture);

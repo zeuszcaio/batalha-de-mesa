@@ -65,4 +65,7 @@ Nada abaixo foi validado em um Quest real (só no Chrome sem placa de vídeo e n
 - "Reiniciar" age na hora, sem confirmação.
 - Pinça até 25 cm acima do campo conta como toque vertical, mesmo que a intenção fosse apontar.
 
+## Créditos
+Texturas e a pedra em 3D são do [Poly Haven](https://polyhaven.com), licença **CC0** (domínio público), obtidas pelas cópias no GitHub em [zuujis-cc0](https://github.com/zuujis-cc0): Leafy Grass, Forest Ground 04, Gravel Floor 02, Dirt, Rocky Terrain 02, Castle Brick 07 e Boulder 01 (só a forma, reduzida para 200 triângulos). O tanque e o restante do cenário são modelados por código neste projeto.
+
 Arquitetura interna: `docs/ARQUITETURA.md`.
