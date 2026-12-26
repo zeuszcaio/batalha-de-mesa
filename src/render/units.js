@@ -1,0 +1,308 @@
+// Unidades instanciadas (infantaria, tanques por peça, carcaças) e marcadores sobre o terreno.
+import * as THREE from 'three';
+import { CONFIG } from '../core/config.js';
+import { TEAM_HEX, mergeParts, box, dynamicInstances, commit, groundNormal } from './util.js';
+
+const INF_CAP = (CONFIG.cap.infantry + 4) * 2;
+const TANK_CAP = (CONFIG.cap.tank + 2) * 2;
+const FALLEN = 24, FALLEN_TIME = 12;
+const INF_SCALE = 1.25; // um pouco maior que o real para ler bem na mesa
+const WRECKS = 8;
+const HULL_TOP = 1.75;
+
+function geometries() {
+  const infantry = mergeParts([
+    [new THREE.CylinderGeometry(0.72, 0.82, 0.22, 10).translate(0, 0.11, 0), 0xffffff],
+    [new THREE.CylinderGeometry(0.3, 0.52, 1.15, 7).translate(0, 0.8, 0), 0xdcdcdc],
+    [new THREE.IcosahedronGeometry(0.42, 0).translate(0, 1.68, 0), 0xffffff],
+    [new THREE.CylinderGeometry(0.46, 0.5, 0.16, 7).translate(0, 1.93, 0), 0x777777],
+    [box(0.16, 0.18, 1.3, 0.38, 1.1, 0.45), 0x222222],
+  ]);
+  const parts = [];
+  for (const s of [-1, 1]) {
+    parts.push([box(0.85, 0.75, 4.1, s * 1.18, 0.55, 0), 0x3a3a38]);
+    for (const z of [-2.05, 2.05]) {
+      parts.push([new THREE.CylinderGeometry(0.38, 0.38, 0.85, 8).rotateZ(Math.PI / 2).translate(s * 1.18, 0.55, z), 0x3a3a38]);
+    }
+    for (const z of [-1.4, 0, 1.4]) {
+      parts.push([new THREE.CylinderGeometry(0.3, 0.3, 0.12, 8).rotateZ(Math.PI / 2).translate(s * 1.63, 0.5, z), 0x8a8a84]);
+    }
+    parts.push([box(1.0, 0.14, 4.5, s * 1.18, 1.02, 0), 0xbdbdbd]);
+  }
+  const hullBox = box(2.3, 0.9, 4.3, 0, 1.25, 0);
+  // frente inclinada: recua o topo dianteiro
+  const p = hullBox.attributes.position;
+  for (let i = 0; i < p.count; i++) if (p.getY(i) > 1.25 && p.getZ(i) > 0) p.setZ(i, p.getZ(i) - 0.9);
+  hullBox.computeVertexNormals();
+  parts.push([hullBox, 0xffffff]);
+  parts.push([box(1.6, 0.2, 0.9, 0, 1.75, -1.55), 0x8f8f8f]);
+  const hull = mergeParts(parts);
+  const turret = mergeParts([
+    [new THREE.CylinderGeometry(0.95, 1.3, 0.85, 8).scale(1, 1, 1.15).translate(0, 0.42, -0.1), 0xf4f4f4],
+    [box(1.2, 0.5, 0.7, 0, 0.45, -1.45), 0xc8c8c8],
+    [new THREE.CylinderGeometry(0.4, 0.45, 0.28, 8).translate(-0.35, 0.97, -0.35), 0x999999],
+    [box(0.8, 0.55, 0.4, 0, 0.45, 1.3), 0x777777],
+    [box(0.06, 1.6, 0.06, 0.65, 1.6, -1.3), 0x222222],
+  ]);
+  const barrel = mergeParts([
+    [new THREE.CylinderGeometry(0.17, 0.21, 3.0, 8).rotateX(Math.PI / 2).translate(0, 0.45, 2.8), 0x9a9a9a],
+    [new THREE.CylinderGeometry(0.27, 0.27, 0.45, 8).rotateX(Math.PI / 2).translate(0, 0.45, 4.35), 0x555555],
+  ]);
+  return { infantry, hull, turret, barrel };
+}
+
+function healthBars() {
+  const geo = new THREE.PlaneGeometry(1, 1);
+  const frac = new THREE.InstancedBufferAttribute(new Float32Array(INF_CAP + TANK_CAP), 1);
+  frac.setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute('frac', frac);
+  const mat = new THREE.ShaderMaterial({
+    depthWrite: false,
+    transparent: true,
+    vertexShader: `
+      attribute float frac; varying vec2 vUv; varying float vFrac;
+      void main() {
+        vUv = uv; vFrac = frac;
+        vec4 center = modelViewMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+        float s = length(modelViewMatrix[0].xyz);
+        float w = length(instanceMatrix[0].xyz);
+        center.xy += position.xy * vec2(w, 0.42) * s;
+        gl_Position = projectionMatrix * center;
+      }`,
+    fragmentShader: `
+      varying vec2 vUv; varying float vFrac;
+      void main() {
+        vec3 c = vFrac > 0.6 ? vec3(0.35, 0.9, 0.3) : vFrac > 0.3 ? vec3(1.0, 0.75, 0.1) : vec3(1.0, 0.25, 0.15);
+        bool edge = vUv.y < 0.14 || vUv.y > 0.86;
+        gl_FragColor = vec4(!edge && vUv.x < vFrac ? c : vec3(0.02), 0.95);
+      }`,
+  });
+  return { mesh: dynamicInstances(geo, mat, INF_CAP + TANK_CAP, false), frac };
+}
+
+export function createUnits(terrain, fx) {
+  const group = new THREE.Group();
+  const geo = geometries();
+  const lambert = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+  const infantry = dynamicInstances(geo.infantry, lambert, INF_CAP + FALLEN);
+  const hull = dynamicInstances(geo.hull, lambert, TANK_CAP + WRECKS);
+  const turret = dynamicInstances(geo.turret, lambert, TANK_CAP + WRECKS);
+  const barrel = dynamicInstances(geo.barrel, lambert, TANK_CAP + WRECKS);
+  const ringGeo = new THREE.RingGeometry(0.8, 1, 28).rotateX(-Math.PI / 2);
+  const rings = dynamicInstances(ringGeo, new THREE.MeshBasicMaterial({
+    side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
+  }), INF_CAP + TANK_CAP + 12);
+  const bars = healthBars();
+  // anel tracejado sob as unidades selecionadas
+  const dashes = [];
+  for (let i = 0; i < 8; i++) dashes.push([new THREE.RingGeometry(0.82, 1.08, 4, 1, i * Math.PI / 4, Math.PI / 6.5).rotateX(-Math.PI / 2), 0xffffff]);
+  const selRings = dynamicInstances(mergeParts(dashes), new THREE.MeshBasicMaterial({
+    side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -5, polygonOffsetUnits: -5,
+  }), INF_CAP + TANK_CAP);
+  group.add(infantry, hull, turret, barrel, rings, selRings, bars.mesh);
+
+  // círculo de arraste: fita que acompanha o relevo
+  const SEG = 72;
+  const dragGeo = new THREE.BufferGeometry();
+  const dragPos = new THREE.BufferAttribute(new Float32Array((SEG + 1) * 2 * 3), 3);
+  dragPos.setUsage(THREE.DynamicDrawUsage);
+  dragGeo.setAttribute('position', dragPos);
+  const index = [];
+  for (let i = 0; i < SEG; i++) index.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2);
+  dragGeo.setIndex(index);
+  const drag = new THREE.Mesh(dragGeo, new THREE.MeshBasicMaterial({
+    color: 0xfff2a0, side: THREE.DoubleSide, transparent: true, opacity: 0.9, depthTest: false,
+  }));
+  drag.frustumCulled = false;
+  drag.visible = false;
+  drag.renderOrder = 4;
+  group.add(drag);
+
+  const colors = {
+    blue: new THREE.Color(TEAM_HEX.blue), red: new THREE.Color(TEAM_HEX.red),
+    tankBlue: new THREE.Color(0x3b6fd0), tankRed: new THREE.Color(0xc9463c),
+    selected: new THREE.Color(0xfff27a), hoverOwn: new THREE.Color(0x9ff4ff), hoverEnemy: new THREE.Color(0xff6a3d),
+    move: new THREE.Color(0x7dff8a), attack: new THREE.Color(0xff5040),
+    wreck: new THREE.Color(0x26211d), fallenBlue: new THREE.Color(0x1c3058), fallenRed: new THREE.Color(0x52201c),
+  };
+  const visuals = new Map(); // id -> estado interpolado
+  const fallen = Array.from({ length: FALLEN }, () => ({ age: Infinity, x: 0, z: 0, yaw: 0, team: 'blue' }));
+  const wrecks = Array.from({ length: WRECKS }, () => ({ on: false, age: 0, x: 0, z: 0, yaw: 0, turret: 0, smoke: 0 }));
+  const orders = Array.from({ length: 6 }, () => ({ age: Infinity, x: 0, z: 0, kind: 'move' }));
+  let nextFallen = 0, nextWreck = 0, nextOrder = 0, frame = 0;
+
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), qTilt = new THREE.Quaternion(), qYaw = new THREE.Quaternion();
+  const pos = new THREE.Vector3(), scl = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), normal = new THREE.Vector3();
+  const off = new THREE.Vector3();
+  let nInf = 0, nTank = 0, nRing = 0, nBar = 0, nSel = 0;
+  let size = 1; // exagero visual das unidades em superfícies pequenas
+
+  function ring(x, z, radius, color, lift = 0.25) {
+    if (nRing >= rings.instanceMatrix.count) return;
+    q.setFromUnitVectors(up, groundNormal(terrain, x, z, normal));
+    pos.set(x, terrain.heightAt(x, z) + lift, z);
+    rings.setMatrixAt(nRing, m.compose(pos, q, scl.setScalar(radius)));
+    rings.setColorAt(nRing++, color);
+  }
+
+  function selectionRing(x, z, radius) {
+    if (nSel >= selRings.instanceMatrix.count) return;
+    q.setFromUnitVectors(up, groundNormal(terrain, x, z, normal));
+    pos.set(x, terrain.heightAt(x, z) + 0.3, z);
+    selRings.setMatrixAt(nSel, m.compose(pos, q, scl.setScalar(radius)));
+    selRings.setColorAt(nSel++, colors.selected);
+  }
+
+  function addInfantry(x, z, yaw, color, lying) {
+    if (nInf >= infantry.instanceMatrix.count) return;
+    pos.set(x, terrain.heightAt(x, z) + (lying ? 0.3 : 0), z);
+    q.setFromAxisAngle(up, yaw);
+    if (lying) q.multiply(qYaw.setFromAxisAngle(off.set(1, 0, 0), -Math.PI / 2));
+    infantry.setMatrixAt(nInf, m.compose(pos, q, scl.setScalar(size * INF_SCALE * (lying ? 0.85 : 1))));
+    infantry.setColorAt(nInf++, color);
+  }
+
+  function addTank(x, z, heading, turretHeading, recoil, color) {
+    if (nTank >= hull.instanceMatrix.count) return;
+    qTilt.setFromUnitVectors(up, groundNormal(terrain, x, z, normal));
+    pos.set(x, terrain.heightAt(x, z), z);
+    q.copy(qTilt).multiply(qYaw.setFromAxisAngle(up, heading));
+    hull.setMatrixAt(nTank, m.compose(pos, q, scl.setScalar(size)));
+    hull.setColorAt(nTank, color);
+    q.copy(qTilt).multiply(qYaw.setFromAxisAngle(up, turretHeading));
+    pos.add(off.set(0, HULL_TOP * size, 0).applyQuaternion(qTilt));
+    turret.setMatrixAt(nTank, m.compose(pos, q, scl));
+    turret.setColorAt(nTank, color);
+    pos.add(off.set(0, 0, -recoil * 0.9 * size).applyQuaternion(q));
+    barrel.setMatrixAt(nTank, m.compose(pos, q, scl));
+    barrel.setColorAt(nTank, color);
+    nTank++;
+  }
+
+  function addBar(x, y, z, width, fraction) {
+    if (nBar >= bars.mesh.instanceMatrix.count) return;
+    m.makeScale(width, 1, 1).setPosition(x, y, z);
+    bars.mesh.setMatrixAt(nBar, m);
+    bars.frac.array[nBar++] = fraction;
+  }
+
+  const angleStep = (from, to, k) => from + Math.atan2(Math.sin(to - from), Math.cos(to - from)) * k;
+  let k = 1, dtNow = 0, selected = null, hover = null;
+
+  function drawUnit(u, own) {
+    let v = visuals.get(u.id);
+    if (!v) {
+      v = { x: u.x, z: u.z, heading: u.heading, turret: u.turretHeading ?? u.heading, recoil: 0, smoke: 0, seen: 0 };
+      visuals.set(u.id, v);
+    } else if (Math.abs(u.x - v.x) + Math.abs(u.z - v.z) > 10) {
+      v.x = u.x; v.z = u.z;
+    }
+    v.seen = frame;
+    v.x += (u.x - v.x) * k;
+    v.z += (u.z - v.z) * k;
+    v.heading = angleStep(v.heading, u.heading, k);
+    v.turret = angleStep(v.turret, u.turretHeading ?? u.heading, k);
+    v.recoil = Math.max(0, v.recoil - dtNow * 2.2);
+    const tank = u.type === 'tank';
+    if (tank) {
+      addTank(v.x, v.z, v.heading, v.turret, v.recoil * v.recoil, u.team === 'blue' ? colors.tankBlue : colors.tankRed);
+      if (u.hp < u.maxHp * 0.4 && (v.smoke -= dtNow) <= 0) {
+        v.smoke = 0.35;
+        fx.damageSmoke(v.x, terrain.heightAt(v.x, v.z) + 2.6, v.z);
+      }
+    } else {
+      addInfantry(v.x, v.z, v.heading, colors[u.team], false);
+    }
+    const radius = (tank ? 3.5 : 1.6) * size;
+    if (selected && selected.has(u.id)) selectionRing(v.x, v.z, radius);
+    if (hover === u.id) ring(v.x, v.z, radius * 1.3, own ? colors.hoverOwn : colors.hoverEnemy, 0.35);
+    if (u.hp < u.maxHp) {
+      addBar(v.x, terrain.heightAt(v.x, v.z) + (tank ? 4.6 : 3.5) * size, v.z, (tank ? 4 : 1.8) * size, Math.max(0, u.hp / u.maxHp));
+    }
+  }
+
+  function updateDrag(c) {
+    drag.visible = !!c;
+    if (!c) return;
+    const a = dragPos.array;
+    for (let i = 0; i <= SEG; i++) {
+      const t = i / SEG * Math.PI * 2;
+      for (let j = 0; j < 2; j++) {
+        const r = Math.max(0, c.radius - j * 0.7);
+        const x = c.x + Math.cos(t) * r, z = c.z + Math.sin(t) * r, at = (i * 2 + j) * 3;
+        a[at] = x; a[at + 1] = terrain.heightAt(x, z) + 0.5; a[at + 2] = z;
+      }
+    }
+    dragPos.needsUpdate = true;
+  }
+
+  function sweep(v, id) { if (v.seen !== frame) visuals.delete(id); }
+
+  return {
+    group,
+    update(view, dt, ui) {
+      frame++;
+      dtNow = dt;
+      k = 1 - Math.exp(-dt * 14);
+      selected = ui.selectedIds || null;
+      hover = ui.hoverId ?? null;
+      nInf = nTank = nRing = nBar = nSel = 0;
+      for (const u of view.own) drawUnit(u, true);
+      for (const u of view.enemies) drawUnit(u, false);
+      visuals.forEach(sweep);
+
+      for (const f of fallen) {
+        if (f.age >= FALLEN_TIME) continue;
+        f.age += dt;
+        addInfantry(f.x, f.z, f.yaw, f.team === 'blue' ? colors.fallenBlue : colors.fallenRed, true);
+      }
+      for (const w of wrecks) {
+        if (!w.on) continue;
+        w.age += dt;
+        addTank(w.x, w.z, w.yaw, w.turret, 0.6, colors.wreck);
+        if (w.age < 45 && (w.smoke -= dt) <= 0) {
+          w.smoke = w.age < 12 ? 0.22 : 0.55;
+          fx.wreckSmoke(w.x, terrain.heightAt(w.x, w.z) + 2, w.z, w.age < 12);
+        }
+      }
+      for (const o of orders) {
+        if (o.age >= 1.2) continue;
+        o.age += dt;
+        const t = Math.min(1, o.age / 1.2);
+        const color = o.kind === 'attack' ? colors.attack : colors.move;
+        ring(o.x, o.z, 3.6 - 2.6 * Math.min(1, t * 1.6), color, 0.4);
+        if (t < 0.8) ring(o.x, o.z, 0.7, color, 0.45);
+      }
+
+      commit(infantry, nInf);
+      commit(hull, nTank); commit(turret, nTank); commit(barrel, nTank);
+      commit(rings, nRing);
+      commit(selRings, nSel);
+      commit(bars.mesh, nBar);
+      if (nBar) bars.frac.needsUpdate = true;
+      updateDrag(ui.dragCircle);
+    },
+    setScale(value) { size = value; },
+    recoil(id) {
+      const v = visuals.get(id);
+      if (v) v.recoil = 1;
+    },
+    fall(e) {
+      if (e.unitType === 'tank') {
+        const w = wrecks[nextWreck++ % WRECKS];
+        const v = visuals.get(e.id);
+        w.on = true; w.age = 0; w.smoke = 0; w.x = e.x; w.z = e.z;
+        w.yaw = v ? v.heading : 0;
+        w.turret = (v ? v.turret : 0) + 0.5;
+      } else {
+        const f = fallen[nextFallen++ % FALLEN];
+        f.age = 0; f.x = e.x; f.z = e.z; f.team = e.team; f.yaw = e.id * 2.4;
+      }
+      visuals.delete(e.id);
+    },
+    showOrder(x, z, kind) {
+      const o = orders[nextOrder++ % orders.length];
+      o.age = 0; o.x = x; o.z = z; o.kind = kind;
+    },
+  };
+}

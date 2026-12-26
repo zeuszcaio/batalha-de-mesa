@@ -1,0 +1,16 @@
+{
+  "name": "batalha-de-mesa",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node tools/serve.js",
+    "test": "node --test test/*.test.js",
+    "test:browser": "node tools/e2e.js"
+  },
+  "devDependencies": {
+    "iwer": "^2.10.0",
+    "puppeteer-core": "^26.3.0",
+    "three": "^0.188.0"
+  }
+}
