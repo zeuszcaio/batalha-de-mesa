@@ -9,7 +9,9 @@ import { createSound } from './audio/sound.js';
 import { createXRInput } from './xr/input.js';
 import { createPlacement, layoutField } from './xr/placement.js';
 import { createFieldAnchor } from './xr/anchor.js';
-import { createGestures, toFieldPointer, projectPointer } from './controls/gestures.js';
+import { createGestures, createFingerTouch, toFieldPointer, projectPointer } from './controls/gestures.js';
+import { createZoom } from './controls/zoom.js';
+import { VERSION } from './version.js';
 import { createPanel } from './ui/panel.js';
 import { createDesktopInput } from './desktop.js';
 
@@ -21,10 +23,12 @@ const SURFACES = {
 const MIN_MAP_M = 0.6;          // o maior lado do mapa nunca fica menor que isto
 const COMFORT_SCALE = 0.0065;   // m/u abaixo do qual as unidades são ampliadas
 const TUTORIAL = [
-  ['Selecionar', ['Faça uma pinça (ou aperte o gatilho) sobre um soldado ou tanque azul.', 'Para pegar um grupo, segure a pinça no vazio e arraste: o círculo mostra quem entra.']],
-  ['Dar ordens', ['Com tropas selecionadas, pince o destino para mover, ou um inimigo para atacar.', 'Também dá para arrastar de uma unidade selecionada até o destino.']],
+  ['Selecionar', ['Faça uma pinça (ou aperte o gatilho) sobre um soldado ou tanque azul.', 'Para pegar um grupo, segure no vazio e arraste: o círculo mostra quem entra. O botão Todos pega o exército inteiro.']],
+  ['Dar ordens', ['Toque a mesa com a ponta do indicador, ou pince, para mandar as tropas. Toque num inimigo para atacar.', 'Na aba Ordens: atacar andando, patrulhar, segurar, recuar. Ligue Pontos para marcar um trajeto com várias paradas.']],
+  ['Comprar e ver', ['Na aba Comprar, peça esquadrões e tanques. O dinheiro rende mais com o ponto A.', 'Para aproximar o mapa, pince no vazio com as duas mãos e afaste, ou use a aba Jogo.']],
   ['Vencer', ['Fique no ponto A sem inimigos para somar pontos.', 'Morros bloqueiam a visão. Florestas e ruínas protegem. Reforços chegam pela sua base.']],
 ];
+const ORDER_MODES = [['move', 'Mover'], ['attackMove', 'Atacar andando'], ['patrol', 'Patrulhar']];
 
 const sound = createSound();
 const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
@@ -32,6 +36,7 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
 renderer.setSize(innerWidth, innerHeight);
 renderer.xr.enabled = true;
 renderer.xr.setReferenceSpaceType('local-floor');
+renderer.localClippingEnabled = true; // o zoom recorta o campo nas bordas
 document.body.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.02, 30);
@@ -53,6 +58,8 @@ scene.add(menuPanel.mesh, hudPanel.mesh);
 
 const placement = createPlacement({ scene });
 const gestures = createGestures();
+const finger = createFingerTouch();
+const zoom = createZoom();
 const anchor = createFieldAnchor({ onReset: () => { app.notice = 'O óculos recentralizou. Use Reposicionar.'; } });
 const xrInput = createXRInput(renderer, scene);
 let desktopInput = null;
@@ -71,6 +78,9 @@ const app = {
   tutorialStep: 0,
   repositioning: false,
   notice: '',
+  tab: 'orders',            // aba do painel da partida: orders | shop | game
+  orderType: 'move',
+  queue: false,             // cada toque acrescenta um ponto de passagem
   aiClock: 0,
   menuFrames: 0,
 };
@@ -125,6 +135,7 @@ function placePanelsAtField() {
 function setScreen(screen) {
   app.screen = screen;
   gestures.reset();
+  finger.reset();
   const inGame = ['tutorial', 'playing', 'paused', 'over'].includes(screen);
   menuPanel.visible = ['menu', 'placing', 'confirm', 'tutorial', 'paused', 'over'].includes(screen);
   hudPanel.visible = screen === 'playing'; // na pausa só o painel de pausa, para um não tapar o outro
@@ -175,7 +186,7 @@ function refreshPanels() {
   } else if (s === 'tutorial') {
     const [title, lines] = TUTORIAL[app.tutorialStep];
     const last = app.tutorialStep === TUTORIAL.length - 1;
-    menuPanel.set({ title: `${app.tutorialStep + 1}/3 · ${title}`, lines, columns: 2, buttons: [button('skip', 'Pular', false, last), button('next', last ? 'Começar' : 'Próximo', true)] });
+    menuPanel.set({ title: `${app.tutorialStep + 1}/${TUTORIAL.length} · ${title}`, lines, columns: 2, buttons: [button('skip', 'Pular', false, last), button('next', last ? 'Começar' : 'Próximo', true)] });
   } else if (s === 'paused') {
     menuPanel.set({
       title: 'Pausado', columns: 2,
@@ -186,15 +197,61 @@ function refreshPanels() {
     const won = g.winner === 'blue';
     menuPanel.set({ title: won ? 'Vitória!' : 'Derrota', lines: [`Azul ${Math.floor(g.score.blue)} x ${Math.floor(g.score.red)} Vermelho`, `Tempo: ${clock(g.time)}`], columns: 1, buttons: [button('restart', 'Jogar de novo', true), button('menu', 'Menu')] });
   }
-  if (g && s === 'playing') {
-    const control = { blue: 'Ponto A: azul', red: 'Ponto A: vermelho', contested: 'Ponto A em disputa', neutral: 'Ponto A livre' }[g.control];
-    hudPanel.set({
-      title: `Azul ${Math.floor(g.score.blue)}  x  ${Math.floor(g.score.red)} Vermelho`,
-      lines: [`Meta ${g.goal} · ${control}`, `${clock(g.time)} · ${DIFFICULTIES[app.difficulty].label}`, ...(app.notice ? [app.notice] : [])],
-      columns: 3,
-      buttons: [button('pause', 'Pausar'), button('restart', 'Reiniciar'), button('move', 'Reposicionar')],
-    });
+  if (g && s === 'playing') refreshHud();
+}
+
+function refreshHud() {
+  const g = app.game.state;
+  const view = app.view;
+  const control = { blue: 'Ponto A: azul', red: 'Ponto A: vermelho', contested: 'Ponto A em disputa', neutral: 'Ponto A livre' }[g.control];
+  const selected = gestures.selectedIds;
+  const units = view.own.filter((u) => selected.has(u.id));
+  const none = !units.length;
+  const holding = !none && units.every((u) => u.holdFire);
+  const buttons = [
+    button('tab:orders', 'Ordens', app.tab === 'orders'),
+    button('tab:shop', 'Comprar', app.tab === 'shop'),
+    button('tab:game', 'Jogo', app.tab === 'game'),
+  ];
+  if (app.tab === 'orders') {
+    buttons.push(
+      ...ORDER_MODES.map(([id, label]) => button('mode:' + id, label, app.orderType === id)),
+      button('queue', app.queue ? 'Pontos: ligado' : 'Pontos: desligado', app.queue),
+      button('cmd:hold', 'Segurar', false, none),
+      button('cmd:stop', 'Parar', false, none),
+      button('cmd:retreat', 'Recuar', false, none),
+      button('holdfire', holding ? 'Atirar: não' : 'Atirar: sim', holding, none),
+      button('clear', 'Limpar', false, none),
+      button('pick:all', 'Todos'), button('pick:infantry', 'Soldados'), button('pick:tank', 'Tanques'),
+    );
+  } else if (app.tab === 'shop') {
+    for (const item of view.shop) {
+      buttons.push(button('buy:' + item.id, `${item.label} · ${item.cost}`, false, !item.available));
+    }
+  } else {
+    buttons.push(
+      button('pause', 'Pausar'), button('restart', 'Reiniciar'), button('move', 'Reposicionar'),
+      button('zoom:in', 'Zoom +', false, zoom.level >= zoom.max), button('zoom:out', 'Zoom −', false, zoom.level <= 1), button('zoom:all', 'Ver tudo', false, zoom.level <= 1),
+      button('pan:left', '◀', false, zoom.level <= 1), button('pan:up', '▲', false, zoom.level <= 1), button('pan:right', '▶', false, zoom.level <= 1),
+      button('pan:none', ' ', false, true), button('pan:down', '▼', false, zoom.level <= 1), button('pan:none2', ' ', false, true),
+    );
   }
+  hudPanel.set({
+    title: `Azul ${Math.floor(g.score.blue)}  x  ${Math.floor(g.score.red)} Vermelho`,
+    lines: [
+      `Meta ${g.goal} · ${control} · ${clock(g.time)}`,
+      `Dinheiro ${view.money} (+${view.income}/s) · ${units.length} selecionados`,
+      ...(app.notice ? [app.notice] : []),
+    ],
+    columns: 3,
+    buttons,
+  });
+}
+
+// ordens dadas pelos botões valem para a seleção atual
+function order(cmd) {
+  const unitIds = [...gestures.selectedIds];
+  if (unitIds.length) app.game.command('blue', { ...cmd, unitIds });
 }
 
 const clock = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
@@ -205,6 +262,10 @@ function disposeMatch() {
   app.game = app.ai = app.view = null;
   app.viewTime = -1;
   gestures.clearSelection();
+  zoom.reset();
+  app.tab = 'orders';
+  app.orderType = 'move';
+  app.queue = false;
 }
 
 function newMatch() {
@@ -214,6 +275,7 @@ function newMatch() {
   app.ai = createAI({ team: 'red', difficulty: app.difficulty, seed: app.seed });
   app.renderer3d = createFieldRenderer(app.game.state.terrain);
   fieldRoot.add(app.renderer3d.group);
+  zoom.attach(app.renderer3d.group, app.game.state.terrain);
   app.view = app.game.getView('blue');
   app.viewTime = app.game.state.time;
   app.aiClock = 0;
@@ -224,9 +286,10 @@ function applyScale() {
   const scale = app.field.scale * app.userScale;
   const r = app.renderer3d;
   if (r) {
-    r.group.scale.setScalar(scale);
-    r.group.position.y = r.group.userData.baseDepth * scale;
-    r.setUnitScale(Math.min(1.8, Math.max(1, COMFORT_SCALE / scale)));
+    zoom.apply(scale);
+    r.setUnitScale(Math.min(2, Math.max(1, COMFORT_SCALE / (scale * zoom.level))));
+    fieldRoot.updateMatrixWorld();
+    zoom.clip();
   }
 }
 
@@ -292,6 +355,28 @@ function onButton(id) {
   else if (id === 'confirm') return confirmField();
   else if (id === 'skip') return setScreen('playing');
   else if (id === 'next') { if (++app.tutorialStep >= TUTORIAL.length) return setScreen('playing'); }
+  else if (kind === 'tab') app.tab = value;
+  else if (kind === 'mode') app.orderType = value;
+  else if (id === 'queue') app.queue = !app.queue;
+  else if (kind === 'cmd') order({ type: value });
+  else if (id === 'holdfire') {
+    const units = app.view.own.filter((u) => gestures.selectedIds.has(u.id));
+    order({ type: 'holdFire', value: !units.every((u) => u.holdFire) });
+  }
+  else if (id === 'clear') gestures.clearSelection();
+  else if (kind === 'pick') gestures.select(app.view.own.filter((u) => value === 'all' || u.type === value).map((u) => u.id));
+  else if (kind === 'buy') {
+    if (app.game.command('blue', { type: 'buy', item: value })) { sound.ui('order'); app.view = app.game.getView('blue'); }
+  }
+  else if (kind === 'zoom') {
+    if (value === 'all') zoom.reset(); else zoom.zoomBy(value === 'in' ? 1.4 : 1 / 1.4);
+    applyScale();
+  }
+  else if (kind === 'pan') {
+    const [x, z] = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] }[value] ?? [0, 0];
+    zoom.panByView(x, z, app.head, fieldRoot);
+    applyScale();
+  }
   else if (id === 'pause') return setScreen(app.screen === 'paused' ? 'playing' : 'paused');
   else if (id === 'resume') { app.notice = ''; return setScreen('playing'); }
   else if (id === 'restart') { newMatch(); return setScreen('playing'); }
@@ -371,13 +456,33 @@ function surfacePoint(p) {
   return tmp.copy(p.rayOrigin).addScaledVector(p.rayDir, t);
 }
 
-function fieldTransform() {
-  const r = app.renderer3d.group;
-  return { position: { x: fieldRoot.position.x, y: fieldRoot.position.y + r.position.y, z: fieldRoot.position.z }, yaw: fieldRoot.rotation.y, scale: r.scale.x };
+const fieldTransform = () => zoom.transform(fieldRoot);
+
+// Pinça (ou gatilho) com as duas mãos no vazio: afastar aproxima o mapa, mover arrasta.
+let twoHands = null; // {distance, mid} ou {done:true} até soltar as duas
+
+function twoHandZoom(pointers) {
+  // o raio das mãos costuma cruzar o painel ao fundo; apertar um botão já saiu antes deste ponto
+  const held = pointers.filter((p) => p.pressed && !p.lost && p.kind !== 'mouse');
+  if (held.length < 2) {
+    if (twoHands && !pointers.some((p) => p.pressed)) twoHands = null;
+    return !!twoHands;
+  }
+  const [a, b] = held;
+  const distance = Math.max(0.03, a.position.distanceTo(b.position));
+  const mid = a.position.clone().add(b.position).multiplyScalar(0.5);
+  if (twoHands?.distance) {
+    zoom.zoomBy(distance / twoHands.distance);
+    zoom.panByWorld(twoHands.mid.x - mid.x, twoHands.mid.z - mid.z, fieldRoot.rotation.y);
+    applyScale();
+  } else gestures.reset();
+  twoHands = { distance, mid };
+  return true;
 }
 
 function handlePointers(pointers) {
   const fieldPointers = [];
+  const playing = () => app.screen === 'playing' && app.renderer3d;
   for (const p of pointers) {
     // "blocked" é calculado antes do press: se o botão esconder o painel, a pinça não vira ordem.
     const blocked = menuPanel.isOver(p) || hudPanel.isOver(p);
@@ -400,28 +505,36 @@ function handlePointers(pointers) {
         return;
       }
     }
-    if (app.screen === 'playing' && app.renderer3d) {
-      fieldPointers.push(toFieldPointer(p, fieldTransform(), app.game.state.terrain, { blocked, time: app.game.state.time }));
+    if (playing()) {
+      const transform = fieldTransform(), terrain = app.game.state.terrain, time = app.game.state.time;
+      fieldPointers.push(zoom.visible(toFieldPointer(p, transform, terrain, { blocked, time })));
+      const tap = finger.update(p, transform, terrain, { blocked, time });
+      if (tap) fieldPointers.push(zoom.visible(tap));
       if (inXR()) {
         // o cursor aparece também no toque direto, para o jogador ver onde a ordem vai cair
-        const hit = projectPointer(p, fieldTransform(), app.game.state.terrain);
-        xrInput.setHit(p.id, hit
-          ? app.renderer3d.group.localToWorld(tmp.set(hit.x, app.game.state.terrain.heightAt(hit.x, hit.z), hit.z))
+        const hit = projectPointer(p, transform, terrain);
+        xrInput.setHit(p.id, hit && zoom.contains(hit)
+          ? app.renderer3d.group.localToWorld(tmp.set(hit.x, terrain.heightAt(hit.x, hit.z), hit.z))
           : null);
       }
     } else if (inXR()) xrInput.setHit(p.id, (menuPanel.hitTest(p) || hudPanel.hitTest(p))?.point ?? null);
   }
-  if (app.screen !== 'playing') return;
-  const actions = gestures.update(fieldPointers, app.view, { unitsPerMeter: 1 / app.renderer3d.group.scale.x });
+  if (!playing()) return;
+  if (twoHandZoom(pointers)) return;
+  const before = gestures.selectedIds.size;
+  const actions = gestures.update(fieldPointers, app.view, {
+    unitsPerMeter: 1 / app.renderer3d.group.scale.x, orderType: app.orderType, queue: app.queue,
+  });
   for (const action of actions) {
     if (action.type === 'select') sound.ui('select');
-    else if (action.type === 'move' || action.type === 'attack') {
+    else if (action.type !== 'clear') {
       app.game.command('blue', action);
       sound.ui('order');
-      const at = action.type === 'move' ? action : app.view.enemies.find((e) => e.id === action.targetId);
+      const at = action.type === 'attack' ? app.view.enemies.find((e) => e.id === action.targetId) : action;
       if (at) app.renderer3d.showOrder(at.x, at.z, action.type);
     }
   }
+  if (actions.length || before !== gestures.selectedIds.size) refreshPanels();
 }
 
 let hudClock = 0;
@@ -537,6 +650,15 @@ xrButton.addEventListener('click', async () => {
   }
 });
 
+$('version').textContent = `Versão ${VERSION}`;
+
+// no PC: teclas Z e X aproximam o mapa; I J K L arrastam
+addEventListener('keydown', (e) => {
+  if (app.screen !== 'playing' || inXR()) return;
+  const button = { KeyZ: 'zoom:in', KeyX: 'zoom:out', KeyI: 'pan:up', KeyK: 'pan:down', KeyJ: 'pan:left', KeyL: 'pan:right' }[e.code];
+  if (button) onButton(button);
+});
+
 $('pc').addEventListener('click', () => {
   sound.resume();
   home.hidden = true;
@@ -561,4 +683,4 @@ addEventListener('visibilitychange', () => { if (document.hidden && !inXR() && a
 checkXR();
 
 // gancho para os testes automáticos de navegador
-globalThis.__batalha = { app, onButton, fieldRoot, camera, renderer, menuPanel, hudPanel, gestures, frame, CONFIG };
+globalThis.__batalha = { app, zoom, onButton, fieldRoot, camera, renderer, menuPanel, hudPanel, gestures, frame, CONFIG };

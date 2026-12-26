@@ -1,8 +1,10 @@
-// Texturas fotográficas (Poly Haven, CC0). Carregadas uma vez, antes de o jogo montar o campo.
+// Texturas (Poly Haven, ambientCG e Quaternius; ver Créditos no README). Carregadas uma vez, antes de o jogo montar o campo.
+import { VERSION } from '../version.js';
 // Fora do navegador (testes node) ou se um arquivo falhar, o cenário usa só cores.
 import * as THREE from 'three';
 
-const NAMES = ['grama', 'floresta', 'entulho', 'terra', 'morro', 'tijolo'];
+const NAMES = ['grama', 'floresta', 'entulho', 'terra', 'rocha', 'tijolo', 'folhas'];
+const EXT = { folhas: 'png' }; // as demais são jpg
 export const IMAGES = {};
 
 if (typeof Image !== 'undefined') {
@@ -10,7 +12,7 @@ if (typeof Image !== 'undefined') {
     const img = new Image();
     img.onload = () => { IMAGES[name] = img; done(); };
     img.onerror = () => done();
-    img.src = new URL(`../../assets/tex/${name}.jpg`, import.meta.url).href;
+    img.src = new URL(`../../assets/tex/${name}.${EXT[name] || 'jpg'}?v=${VERSION}`, import.meta.url).href;
   })));
 }
 

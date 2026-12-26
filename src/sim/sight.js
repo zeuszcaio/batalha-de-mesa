@@ -36,13 +36,21 @@ export function createSnapshot(terrain, grid, units, team) {
   return { isVisible, observers };
 }
 
+// `observers.last` é quem viu o ponto anterior: pontos vizinhos quase sempre são vistos pelo mesmo,
+// o que evita percorrer a lista toda (importa com mapa grande e muitas unidades).
 function sees(grid, observers, x, z, y, factor) {
-  for (let i = 0; i < observers.length; i++) {
+  const first = observers.last ?? 0;
+  for (let n = -1; n < observers.length; n++) {
+    const i = n < 0 ? first : n;
     const o = observers[i];
+    if (!o || (n >= 0 && i === first)) continue;
     const dx = x - o.x;
     const dz = z - o.z;
     const r = o.sight * factor;
-    if (dx * dx + dz * dz <= r * r && grid.lineOfSight(o.x, o.z, o.y, x, z, y)) return true;
+    if (dx * dx + dz * dz <= r * r && grid.lineOfSight(o.x, o.z, o.y, x, z, y)) {
+      observers.last = i;
+      return true;
+    }
   }
   return false;
 }

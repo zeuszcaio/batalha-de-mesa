@@ -11,7 +11,8 @@
 //   createGestures() -> g
 //     g.update(fieldPointers, view, {unitsPerMeter}) -> actions[]
 //       {type:'select', unitIds}                (informativo: som/realce)
-//       {type:'move', unitIds, x, z}            (serve direto em game.command)
+//       {type:'move'|'attackMove'|'patrol', unitIds, x, z, queue?}  (serve direto em game.command)
+//         o tipo e queue vêm de opts {orderType, queue} (modo escolhido no painel)
 //       {type:'attack', unitIds, targetId}      (serve direto em game.command)
 //       {type:'clear'}                          (seleção limpa)
 //     g.selectedIds : Set      g.dragCircle : null|{x,z,radius}     g.hoverId : null|number
@@ -120,15 +121,19 @@ export function createGestures() {
   const selected = new Set();
   const down = new Map(); // id -> estava pressionado (desconhecido = true)
   let gesture = null;     // {id, start:{x,z}, last:{x,z}, drag}
+  let order = { type: 'move', queue: false };
+  const moveTo = (p) => ({ type: order.type, unitIds: [...selected], x: p.x, z: p.z, ...(order.queue ? { queue: true } : {}) });
 
   const g = {
     selectedIds: selected,
     dragCircle: null,
     hoverId: null,
     clearSelection() { selected.clear(); },
+    select(ids) { selected.clear(); for (const id of ids) selected.add(id); },
     reset() { down.clear(); gesture = null; g.dragCircle = null; g.hoverId = null; },
-    update(pointers, view, { unitsPerMeter = 160 } = {}) {
+    update(pointers, view, { unitsPerMeter = 160, orderType = 'move', queue = false } = {}) {
       const actions = [];
+      order = { type: orderType, queue };
       const pick = clamp(PICK_M * unitsPerMeter, 2, 12);
       const dragDist = clamp(DRAG_M * unitsPerMeter, 2.5, 14);
 
@@ -198,7 +203,7 @@ export function createGestures() {
       if (from && selected.has(from.unit.id)) {
         const enemy = nearest(view.enemies, gest.last, pick);
         if (enemy) actions.push({ type: 'attack', unitIds: [...selected], targetId: enemy.unit.id });
-        else actions.push({ type: 'move', unitIds: [...selected], x: gest.last.x, z: gest.last.z });
+        else actions.push(moveTo(gest.last));
         return;
       }
       const c = circle(gest);
@@ -214,9 +219,37 @@ export function createGestures() {
       const only = selected.size === 1 && selected.has(own.unit.id);
       setSelection(only ? [] : [own.unit.id], actions);
     } else if (selected.size) {
-      actions.push({ type: 'move', unitIds: [...selected], x: p.x, z: p.z });
+      actions.push(moveTo(p));
     }
   }
 
   return g;
+}
+
+// Toque com a ponta do indicador na mesa: vira um ponteiro de campo "pressionado".
+// Só arma depois de ver o dedo levantado, para a mão apoiada na mesa não dar ordens.
+const TAP_ON_M = 0.014, TAP_OFF_M = 0.032, TAP_NEAR_M = 0.2, TAP_DEEP_M = 0.1;
+
+export function createFingerTouch() {
+  const states = new Map(); // id -> {armed, down}
+  return {
+    reset() { states.clear(); },
+    update(pointer, transform, terrain, { blocked = false, time = 0 } = {}) {
+      if (pointer.kind !== 'hand' || pointer.lost || !pointer.tip || pointer.pressed) {
+        states.delete(pointer.id);
+        return null;
+      }
+      const tip = { kind: 'hand', position: pointer.tip };
+      const field = projectPointer(tip, transform, terrain);
+      if (!field) { states.delete(pointer.id); return null; }
+      const ground = terrain.heightAt ? terrain.heightAt(field.x, field.z) : 0;
+      const above = pointer.tip.y - transform.position.y - ground * transform.scale;
+      if (above > TAP_NEAR_M || above < -TAP_DEEP_M) { states.delete(pointer.id); return null; }
+      let s = states.get(pointer.id);
+      if (!s) states.set(pointer.id, (s = { armed: false, down: false }));
+      if (above > TAP_OFF_M) { s.armed = true; s.down = false; }
+      else if (above < TAP_ON_M && s.armed && !blocked) s.down = true;
+      return { id: 'tap-' + pointer.id, pressed: s.down, field, time, lost: false, blocked, secondary: false };
+    },
+  };
 }

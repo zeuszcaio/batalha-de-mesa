@@ -10,6 +10,7 @@ export { DIFFICULTIES };
 
 const REISSUE_AFTER = 5;   // s: repete ordem só se a unidade ficou parada longe do destino
 const ARRIVED = 2.5;       // u
+const APPROACH = 30;       // u: mais longe que isto do destino, avança atacando
 
 export function createAI({ team = 'red', difficulty = 'medio', seed = 1 } = {}) {
   const D = DIFFICULTIES[difficulty] || DIFFICULTIES.medio;
@@ -134,7 +135,7 @@ export function createAI({ team = 'red', difficulty = 'medio', seed = 1 } = {}) 
     const gathered = strengthNear(view.own, obj, obj.r + 34);
     if (view.time < commitUntil || theirs < 6 || mine >= theirs * 0.8) { staging = null; return false; }
     if (!staging) staging = { since: view.time };
-    if (gathered >= theirs * 1.3 || view.time - staging.since > 45) {
+    if (gathered >= theirs * 1.3 || view.time - staging.since > 60) {
       commitUntil = view.time + 80;
       staging = null;
       return false;
@@ -161,7 +162,7 @@ export function createAI({ team = 'red', difficulty = 'medio', seed = 1 } = {}) 
     }
     const lead = byId.get(scout.ids[0]);
     if (!lead) return;
-    if (!scout.target || dist(lead, scout.target) < 8 || view.time - scout.since > 110) {
+    if (!scout.target || dist(lead, scout.target) < 8 || view.time - scout.since > 160) {
       const { terrain } = view;
       const enemyBase = terrain.bases[team === 'blue' ? 'red' : 'blue'];
       const sx = (scout.step % 2 ? -1 : 1) * flankSide;
@@ -199,6 +200,26 @@ export function createAI({ team = 'red', difficulty = 'medio', seed = 1 } = {}) 
       if (score > bestScore || (score === bestScore && e.id < best.id)) { bestScore = score; best = e; }
     }
     return best;
+  }
+
+  // ---------- compras ----------
+  // Mesmas regras do jogador: só a lista view.shop e o que foi visto do inimigo.
+  function purchase(view, known) {
+    if (!view.shop || view.time < D.buyDelay) return [];
+    const item = (id) => view.shop.find((s) => s.id === id);
+    const squad = item('squad');
+    const tank = item('tank');
+    const tanks = view.own.filter((u) => u.type === 'tank').length;
+    const enemyTanks = known.filter((e) => e.type === 'tank').length;
+    // quantos tanques quer: proporção do exército e, no Difícil, ao menos um a mais que os vistos
+    let wanted = Math.round((view.own.length - tanks) / D.infantryPerTank);
+    if (D.counter) wanted = Math.max(wanted, enemyTanks + 1);
+    let choice = squad;
+    if (tank && tanks < wanted && tank.reason !== 'Limite de tropas') choice = tank;
+    else if (squad && !squad.available && squad.reason === 'Limite de tropas') choice = tank;
+    // guarda dinheiro para o que quer; só leva o que sobra acima da folga do nível
+    if (!choice?.available || view.money < choice.cost + D.buyReserve) return [];
+    return [{ type: 'buy', item: choice.id }];
   }
 
   // ---------- decisão ----------
@@ -252,6 +273,12 @@ export function createAI({ team = 'red', difficulty = 'medio', seed = 1 } = {}) 
         const hurt = u.hp / u.maxHp < D.retreatHp && !needed;
 
         // recuo de feridos ou de esquadrão em desvantagem
+        if (danger && hurt && D.tankRetreat && u.type === 'tank') {
+          st.retreating = false;
+          st.slot = null; st.slotKey = 'base';
+          orders.push({ u, st, type: 'retreat', x: base.x, z: base.z });
+          continue;
+        }
         if (danger && (hurt || outmatched)) {
           if (!st.retreating) {
             st.retreating = true;
@@ -294,15 +321,26 @@ export function createAI({ team = 'red', difficulty = 'medio', seed = 1 } = {}) 
         }
 
         // atira parado quando já está posicionado (ou é tanque com alvo ao alcance)
+        // reserva patrulha a retaguarda em vez de ficar parada
+        if (D.patrolReserve && kind === 'hold' && u.type === 'infantry') {
+          const beat = clampToField(terrain, { x: -st.slot.x, z: st.slot.z });
+          orders.push({ u, st, type: 'patrol', x: beat.x, z: beat.z });
+          continue;
+        }
+
         const settled = dist(u, st.slot) < 7 || (u.type === 'tank' && D.combinedArms);
         const orderable = D.attackOrders !== 'none' && (D.attackOrders !== 'tanks' || u.type === 'tank');
         const target = settled && orderable ? pickTarget(u, st, visible) : null;
         // infantaria não larga o ponto A para perseguir
         if (target) orders.push({ u, st, type: 'attack', targetId: target.id });
-        else orders.push({ u, st, type: 'move', x: st.slot.x, z: st.slot.z });
+        else {
+          // longe do destino avança atirando; na chegada anda direto até a vaga (cobertura/ponto A)
+          const far = D.attackMove && dist(u, st.slot) > APPROACH;
+          orders.push({ u, st, type: far ? 'attackMove' : 'move', x: st.slot.x, z: st.slot.z });
+        }
       }
     }
-    return emit(view.time, orders);
+    return [...purchase(view, known), ...emit(view.time, orders)];
   }
 
   // Só emite ordens novas (repetir ordem recalcula o caminho na simulação).
@@ -311,21 +349,25 @@ export function createAI({ team = 'red', difficulty = 'medio', seed = 1 } = {}) 
     for (const o of orders) {
       const { u, st, type } = o;
       const last = st.last;
-      if (type === 'move') {
+      const same = last && last.type === type;
+      if (type === 'attack') {
+        if (same && last.targetId === o.targetId && (u.order || now - last.at < REISSUE_AFTER)) continue;
+      } else if (type === 'retreat' || type === 'patrol') {
+        // ordem de um só destino: repete apenas se a unidade a perdeu
+        if (same && (type === 'retreat' || dist(last, o) < 6) && (u.order || now - last.at < REISSUE_AFTER)) continue;
+      } else {
         const there = dist(u, o) < ARRIVED;
-        if (last && last.type === 'move' && dist(last, o) < 3) {
+        if (same && dist(last, o) < 3) {
           if (there || u.order || u.moving || now - last.at < REISSUE_AFTER) continue;
         } else if (there && !u.order) continue;
-      } else if (last && last.type === 'attack' && last.targetId === o.targetId) {
-        if (u.order || now - last.at < REISSUE_AFTER) continue;
       }
       st.last = { type, x: o.x, z: o.z, targetId: o.targetId, at: now };
-      const key = type === 'attack' ? `a${o.targetId}` : `m${o.x.toFixed(1)},${o.z.toFixed(1)}`;
+      const key = type === 'attack' ? `a${o.targetId}` : `${type}${o.x.toFixed(1)},${o.z.toFixed(1)}`;
       let g = groups.get(key);
       if (!g) {
-        g = type === 'attack'
-          ? { type, unitIds: [], targetId: o.targetId }
-          : { type, unitIds: [], x: o.x, z: o.z };
+        g = type === 'attack' ? { type, unitIds: [], targetId: o.targetId }
+          : type === 'retreat' ? { type, unitIds: [] }
+            : { type, unitIds: [], x: o.x, z: o.z };
         groups.set(key, g);
       }
       g.unitIds.push(u.id);

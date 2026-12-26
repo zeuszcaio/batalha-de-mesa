@@ -5,6 +5,8 @@ import { createFog } from './fogofwar.js';
 import { createScenery, BASE_DEPTH } from './scenery.js';
 import { createUnits } from './units.js';
 import { createEffects } from './effects.js';
+import { createClouds } from './clouds.js';
+import { WIND } from './vegetation.js';
 
 // Anel do objetivo e pano da bandeira: uma única malha cuja cor mostra quem controla.
 function objectiveMarker(terrain) {
@@ -68,6 +70,8 @@ export function createFieldRenderer(terrain) {
   const objective = objectiveMarker(terrain);
   group.add(scenery.group, units.group, effects.group, objective.mesh);
   if (objective.sprite) group.add(objective.sprite);
+  const clouds = createClouds(terrain);
+  if (clouds.group) group.add(clouds.group);
 
   // cantoneiras marcando os 4 cantos do campo
   const corner = [];
@@ -89,9 +93,11 @@ export function createFieldRenderer(terrain) {
     update(view, dt, ui = NO_UI) {
       const step = Math.min(dt, 0.1);
       time += step;
+      WIND.value = time; // vento da grama e das copas
       fog.update(view);
       units.update(view, step, ui);
       effects.update(view, step);
+      clouds.update(step);
       // cor do objetivo conforme o controle; disputado pisca
       marker.set(TEAM_HEX[view.control] ?? TEAM_HEX.neutral);
       if (view.control === 'contested') marker.lerp(tmp.set(TEAM_HEX.neutral), 0.5 + 0.5 * Math.sin(time * 7));
@@ -124,7 +130,7 @@ export function createFieldRenderer(terrain) {
         if (o.isMesh) { free(o.geometry); free(o.material.map); free(o.material); }
         if (o.isInstancedMesh) o.dispose();
       });
-      free(scenery.texture);
+      scenery.dispose();
       fog.dispose();
       group.removeFromParent();
     },

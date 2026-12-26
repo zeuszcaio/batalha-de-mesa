@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createGestures, projectPointer } from '../src/controls/gestures.js';
+import { createGestures, createFingerTouch, projectPointer } from '../src/controls/gestures.js';
 
 const unit = (id, x, z, type = 'infantry') => ({ id, x, z, type });
 const view = () => ({ own: [unit(1, 0, 40), unit(2, 10, 40), unit(3, 50, 50, 'tank')], enemies: [unit(9, 0, -40)] });
@@ -100,4 +100,27 @@ test('arrasto a partir de unidade selecionada dá a ordem onde soltar (mover ou 
   assert.deepEqual(drag(-30, 0), [{ type: 'move', unitIds: [1], x: -30, z: 0 }]);
   assert.deepEqual(drag(0, -40), [{ type: 'attack', unitIds: [1], targetId: 9 }]);
   assert.deepEqual([...g.selectedIds], [1]);
+});
+
+test('modo de ordem e pontos de passagem vão no comando', () => {
+  const g = createGestures(), v = view();
+  const o = { ...opts, orderType: 'attackMove', queue: true };
+  g.select([1]);
+  g.update([P(false, -30, 0)], v, o);
+  g.update([P(true, -30, 0)], v, o);
+  assert.deepEqual(g.update([P(false, -30, 0)], v, o), [{ type: 'attackMove', unitIds: [1], x: -30, z: 0, queue: true }]);
+});
+
+test('toque do dedo na mesa: só depois de levantar o dedo', () => {
+  const finger = createFingerTouch();
+  const transform = { position: { x: 0, y: 0.75, z: 0 }, yaw: 0, scale: 0.005 };
+  const terrain = { width: 200, length: 200 };
+  const hand = (y) => ({ id: 'right', kind: 'hand', pressed: false, tip: { x: 0.1, y, z: 0 } });
+  assert.equal(finger.update(hand(0.755), transform, terrain).pressed, false, 'mão já apoiada não vale');
+  assert.equal(finger.update(hand(0.82), transform, terrain).pressed, false);
+  const touch = finger.update(hand(0.755), transform, terrain);
+  assert.equal(touch.pressed, true);
+  assert.equal(Math.round(touch.field.x), 20);
+  assert.equal(finger.update(hand(0.8), transform, terrain).pressed, false);
+  assert.equal(finger.update(hand(1.2), transform, terrain), null);
 });

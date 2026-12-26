@@ -92,6 +92,10 @@ async function clickWorld(page, p) {
 }
 async function clickButton(page, id) {
   await frames(page, 2);
+  if (['pause', 'move', 'restart'].includes(id) && !(await buttonWorld(page, id))) {
+    const tab = await buttonWorld(page, 'tab:game');
+    if (tab) { await clickWorld(page, tab); await frames(page, 2); }
+  }
   const p = await buttonWorld(page, id);
   assert.ok(p, `${stepName}: botão "${id}" não está visível`);
   await clickWorld(page, p);
@@ -162,9 +166,7 @@ async function pcRun() {
   await clickButton(page, 'confirm');
   await expectScreen(page, 'tutorial');
   await shot(page, 'pc-4-tutorial');
-  await clickButton(page, 'next');
-  await clickButton(page, 'next');
-  await clickButton(page, 'next');
+  for (let i = 0; i < 4; i++) await clickButton(page, 'next');
   await expectScreen(page, 'playing');
   await frames(page, 10);
   await shot(page, 'pc-5-partida');
@@ -196,6 +198,47 @@ async function pcRun() {
   await clickField(page, 0, 12);
   const ordered = await page.evaluate((ids) => __batalha.app.game.state.units.filter((u) => ids.includes(u.id) && u.order?.type === 'move').length, group);
   assert.equal(ordered, group.length);
+
+  log('PC: comprar, pontos de passagem, ordens e zoom');
+  const own = () => page.evaluate(() => __batalha.app.game.state.units.filter((u) => u.team === 'blue').length);
+  await page.evaluate(() => { __batalha.app.game.state.units; });
+  await clickButton(page, 'tab:shop');
+  await shot(page, 'pc-6b-loja');
+  const count = await own();
+  await clickButton(page, 'buy:squad');
+  assert.equal(await own(), count + 4, 'a compra não trouxe o esquadrão');
+  await clickButton(page, 'tab:orders');
+  await clickButton(page, 'pick:infantry');
+  await clickButton(page, 'mode:attackMove');
+  await clickButton(page, 'queue');
+  await clickField(page, -20, 20);
+  await clickField(page, 20, 0);
+  const route = await page.evaluate(() => __batalha.app.game.state.units.find((u) => u.id === [...__batalha.gestures.selectedIds][0]).order);
+  assert.ok(route.queue.length >= 1, `sem pontos de passagem: ${JSON.stringify(route)}`);
+  await shot(page, 'pc-6c-trajeto');
+  await clickButton(page, 'queue');
+  await clickButton(page, 'mode:move');
+  for (const [id, type] of [['cmd:hold', 'hold'], ['cmd:retreat', 'retreat']]) {
+    await clickButton(page, id);
+    assert.ok(await page.evaluate((type) => __batalha.app.game.state.units.some((u) => u.order?.type === type), type), `comando ${type}`);
+  }
+  await clickButton(page, 'cmd:stop');
+  await clickButton(page, 'holdfire');
+  assert.ok(await page.evaluate(() => __batalha.app.game.state.units.some((u) => u.holdFire)));
+  await clickButton(page, 'holdfire');
+  await clickButton(page, 'clear');
+  await clickButton(page, 'tab:game');
+  await clickButton(page, 'zoom:in');
+  await clickButton(page, 'zoom:in');
+  assert.ok(await page.evaluate(() => __batalha.zoom.level > 1.5), 'sem zoom');
+  await clickButton(page, 'pan:down');
+  assert.ok(await page.evaluate(() => __batalha.zoom.pan.z !== 0), 'o mapa não arrastou');
+  await frames(page, 5);
+  await shot(page, 'pc-6d-zoom');
+  await clickButton(page, 'zoom:all');
+  assert.equal(await page.evaluate(() => __batalha.zoom.level), 1);
+  await clickButton(page, 'tab:orders');
+  await clickButton(page, 'pick:infantry');
 
   log('PC: atacar');
   const enemy = await page.evaluate(() => {
@@ -297,7 +340,7 @@ async function pcRun() {
   await clickButton(page, 'start');
   await clickButton(page, 'preset');
   await clickButton(page, 'confirm');
-  await clickButton(page, 'skip').catch(async () => { await clickButton(page, 'next'); await clickButton(page, 'next'); await clickButton(page, 'next'); });
+  await clickButton(page, 'skip').catch(async () => { await clickButton(page, 'next'); await clickButton(page, 'next'); await clickButton(page, 'next'); await clickButton(page, 'next'); });
   await expectScreen(page, 'playing');
   await page.close();
   return mid;
@@ -348,6 +391,12 @@ const xrHelpers = () => {
       const o = offsets[(tip ? 'tip' : '') + state];
       hand().quaternion.set(0, 0, 0, 1);
       hand().position.set(p.x - o.x, p.y - o.y, p.z - o.z);
+    },
+    place(side, p) {
+      const h = xrdevice.hands[side];
+      h.connected = true;
+      h.quaternion.set(0, 0, 0, 1);
+      h.position.set(p.x - offsets[0].x, p.y - offsets[0].y, p.z - offsets[0].z);
     },
     async pinchAt(p) {
       xr.handAt(p, 0); setPinch(0); await wait(5);
@@ -500,7 +549,7 @@ async function xrRun() {
   await x('head', HEAD, TABLE);
   await frames(page, 5);
   await shot(page, 'xr-4-tutorial');
-  for (let i = 0; i < 3; i++) await x('pinchRay', (await btn('next')).c, handFrom);
+  for (let i = 0; i < 4; i++) await x('pinchRay', (await btn('next')).c, handFrom);
   await expectScreen(page, 'playing');
   assert.equal(await page.evaluate(() => __batalha.gestures.selectedIds.size + __batalha.app.game.state.units.filter((u) => u.team === 'blue' && u.order).length), 0, 'a pinça do botão vazou para o campo');
   await frames(page, 10);
@@ -527,6 +576,36 @@ async function xrRun() {
   await shot(page, 'xr-6-selecao');
   await x('pinchAt', await x('field', 0, 10));
   assert.ok(await page.evaluate(() => __batalha.app.game.state.units.filter((u) => u.team === 'blue' && u.order).length >= 4));
+
+  log('XR: toque do dedo na mesa e zoom com as duas mãos');
+  await page.evaluate(() => __batalha.app.game.command('blue', { type: 'stop', unitIds: __batalha.app.view.own.map((u) => u.id) }));
+  await page.evaluate(async (p) => {
+    const h = xrdevice.hands.right;
+    h.updatePinchValue(0);
+    // handAt põe o ponto da pinça; o alvo aqui é a ponta do indicador
+    const touch = async (y) => {
+      xr.handAt({ x: p.x, y, z: p.z }, 0, true); await xr.wait(8);
+    };
+    await touch(p.y + 0.12); await touch(p.y + 0.06); await touch(p.y - 0.005); await touch(p.y + 0.09);
+  }, await x('field', 8, 14, 0));
+  await frames(page, 5);
+  assert.ok(await page.evaluate(() => __batalha.app.game.state.units.some((u) => u.team === 'blue' && u.order)), 'o toque do dedo não deu a ordem');
+  await page.evaluate(async () => {
+    const { left, right } = xrdevice.hands;
+    const mid = xr.field(0, 0, 0.15);
+    const at = (d) => {
+      xr.place('left', { x: mid.x - d, y: mid.y, z: mid.z });
+      xr.place('right', { x: mid.x + d, y: mid.y, z: mid.z });
+    };
+    at(0.08); await xr.wait(8);
+    left.updatePinchValue(1); right.updatePinchValue(1); await xr.wait(8);
+    for (let d = 0.09; d <= 0.17; d += 0.02) { at(d); await xr.wait(6); }
+    left.updatePinchValue(0); right.updatePinchValue(0); await xr.wait(10);
+  });
+  assert.ok(await page.evaluate(() => __batalha.zoom.level > 1.3), 'zoom com duas mãos');
+  await frames(page, 5);
+  await shot(page, 'xr-6b-zoom');
+  await page.evaluate(() => { __batalha.onButton('zoom:all'); xrdevice.hands.left.position.set(-0.45, 0.9, 0); });
 
   log('XR: raio do controle no campo');
   await x('mode', 'controller');
@@ -556,6 +635,7 @@ async function xrRun() {
   await x('press', 'b-button');
   await expectScreen(page, 'playing');
   await x('mode', 'hand');
+  await x('pinchRay', (await btn('tab:game')).c, handFrom);
   await x('pinchRay', (await btn('pause')).c, handFrom);
   await expectScreen(page, 'paused');
   await x('pinchRay', (await btn('resume')).c, handFrom);

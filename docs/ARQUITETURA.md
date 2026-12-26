@@ -63,3 +63,9 @@ evitar alocar objetos por quadro. Materiais simples (Lambert/Basic). Luzes: o re
 
 ## RM, controles e interface (`src/xr/`, `src/ui/`)
 Ver cabeçalho de cada módulo. Integração (`src/app.js`, `index.html`) é do coordenador.
+
+## Versão 3: comandos, compra e zoom
+- `command(team, cmd)`: `move|attackMove|patrol {unitIds,x,z,queue?}`, `attack {unitIds,targetId}`, `stop|hold|retreat {unitIds}`, `holdFire {unitIds,value}`, `buy {item:'squad'|'tank'}`. View: `money`, `income`, `shop`.
+- `src/controls/zoom.js`: escala e deslocamento do grupo do campo, recortado com `clippingPlanes` (ShaderMaterial precisa de `clipping: true`).
+- `createFingerTouch()` em `gestures.js`: ponta do indicador na superfície vira um ponteiro pressionado.
+- Visual: `render/ground.js` (solo), `render/vegetation.js` (árvores, grama, vento), `render/clouds.js`.

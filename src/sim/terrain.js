@@ -26,6 +26,104 @@ function deepFreeze(o) {
   return o;
 }
 
+const smooth = (a, b, v) => {
+  const t = v <= a ? 0 : v >= b ? 1 : (v - a) / (b - a);
+  return t * t * (3 - 2 * t);
+};
+
+// Ruído de valor com semente (0..1).
+function valueNoise(seed) {
+  const hash = (i, j) => {
+    let h = Math.imul(i, 374761393) ^ Math.imul(j, 668265263) ^ Math.imul(seed | 0, 1274126177);
+    h = Math.imul(h ^ (h >>> 13), 1103515245);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+  };
+  return (x, z) => {
+    const i = Math.floor(x), j = Math.floor(z);
+    let u = x - i, v = z - j;
+    u = u * u * (3 - 2 * u);
+    v = v * v * (3 - 2 * v);
+    const a = hash(i, j) + (hash(i + 1, j) - hash(i, j)) * u;
+    const b = hash(i, j + 1) + (hash(i + 1, j + 1) - hash(i, j + 1)) * u;
+    return a + (b - a) * v;
+  };
+}
+
+// Relevo detalhado amostrado numa grade de ~1 u (heightAt fica barato): ondulações, sulcos de erosão
+// nas encostas e estradas afundadas. Tudo é simétrico por giro de 180° e determinístico.
+function heightField(terrain, seed) {
+  const { width, length, hills, roads, bases, objective } = terrain;
+  const noise = valueNoise(seed ^ 0x51ab);
+  const fbm = (x, z) => noise(x, z) * 0.57 + noise(x * 2.1 + 31, z * 2.1 + 17) * 0.29 + noise(x * 4.3 + 7, z * 4.3 + 53) * 0.14;
+  // versão simétrica de um ruído: mistura suave entre o ponto e o seu espelho perto do meio
+  const sym = (x, z, scale) => {
+    const w = smooth(-7, 7, z);
+    return (w < 1 ? fbm(x / scale, z / scale) * (1 - w) : 0) + (w > 0 ? fbm(-x / scale, -z / scale) * w : 0);
+  };
+
+  function sample(x, z) {
+    // áreas planas: bases e praça do objetivo
+    const flat = smooth(objective.r, objective.r + 9, Math.hypot(x, z))
+      * smooth(bases.blue.r, bases.blue.r + 8, Math.hypot(x, z - bases.blue.z))
+      * smooth(bases.red.r, bases.red.r + 8, Math.hypot(x, z - bases.red.z));
+    let y = (sym(x, z, 11) - 0.5) * 1.1 * flat;
+    let warp = null, rough = 0;
+    for (let i = 0; i < hills.length; i++) {
+      const m = hills[i];
+      const dx = x - m.x, dz = z - m.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 > m.r * m.r * 1.6) continue;
+      if (warp === null) { warp = 1 + (sym(x, z, 9) - 0.5) * 0.7; rough = sym(x, z, 4.5) - 0.5; }
+      const q = 1 - (d2 * warp) / (m.r * m.r);
+      if (q <= 0) continue;
+      // par (original, espelhado): o espelhado usa o ângulo girado, então os sulcos coincidem
+      const flip = i & 1 ? -1 : 1;
+      const d = Math.sqrt(d2) || 1;
+      const cx = (dx * flip) / d, cz = (dz * flip) / d;
+      const bend = noise(d * 0.16 + (i >> 1) * 9, 3.5) * 1.4;
+      const gully = 1 - Math.abs(2 * noise(cx * 4.2 + bend + (i >> 1) * 23, cz * 4.2 + d * 0.05) - 1);
+      const g2 = gully * gully;
+      const slopeZone = smooth(0.02, 0.35, 1 - q);
+      y += m.h * q * q * (1 - 0.42 * g2 * g2 * slopeZone) + rough * m.h * 0.2 * q;
+    }
+    // estrada afundada no solo
+    let edge = Infinity;
+    for (const road of roads) {
+      const p = road.points;
+      for (let i = 1; i < p.length; i++) {
+        const e = distToSegment(x, z, p[i - 1].x, p[i - 1].z, p[i].x, p[i].z) - road.width / 2;
+        if (e < edge) edge = e;
+      }
+    }
+    if (edge < 2.4) {
+      const cut = 1 - smooth(-0.6, 2.4, edge);
+      // o leito é mais liso que o terreno em volta
+      y -= cut * (0.3 + 0.45 * flat) + cut * (sym(x, z, 11) - 0.5) * 0.6 * flat;
+    }
+    return y;
+  }
+
+  const nx = Math.ceil(width) + 1, nz = Math.ceil(length) + 1;
+  const sx = width / (nx - 1), sz = length / (nz - 1);
+  const data = new Float32Array(nx * nz);
+  for (let j = 0; j < nz; j++) {
+    for (let i = 0; i < nx; i++) {
+      const k = j * nx + i, o = nx * nz - 1 - k; // nó espelhado
+      data[k] = o < k ? data[o] : sample(i * sx - width / 2, j * sz - length / 2);
+    }
+  }
+  return (x, z) => {
+    let fx = (x + width / 2) / sx, fz = (z + length / 2) / sz;
+    fx = fx < 0 ? 0 : fx > nx - 1.0001 ? nx - 1.0001 : fx;
+    fz = fz < 0 ? 0 : fz > nz - 1.0001 ? nz - 1.0001 : fz;
+    const i = fx | 0, j = fz | 0, k = j * nx + i;
+    const tx = fx - i, tz = fz - j;
+    const a = data[k] + (data[k + 1] - data[k]) * tx;
+    const b = data[k + nx] + (data[k + nx + 1] - data[k + nx]) * tx;
+    return a + (b - a) * tz;
+  };
+}
+
 export function createTerrain({ seed = 1, aspect = 1.3 } = {}) {
   const rng = createRng((seed ^ 0x5eed7e11) >>> 0);
   const { width, length } = mapDimensions(aspect);
@@ -41,9 +139,10 @@ export function createTerrain({ seed = 1, aspect = 1.3 } = {}) {
 
   // Morros: sorteados na metade vermelha e espelhados.
   const hills = [];
-  const wantedHills = rng.int(3, 5);
+  // quantidade proporcional à área (160 u de lado = 3 a 5 pares), com teto
+  const wantedHills = Math.round(rng.int(3, 5) * Math.min(2.4, Math.max(1, (width * length) / 25600)));
   let placed = 0;
-  for (let i = 0; i < 200 && placed < wantedHills; i++) {
+  for (let i = 0; i < 600 && placed < wantedHills; i++) {
     const r = rng.range(13, 24);
     const hill = { x: rng.range(-hw + 8, hw - 8), z: rng.range(-hl + 10, -4), r, h: rng.range(3, 8) };
     if (Math.hypot(hill.x, hill.z) < r + 8) continue;
@@ -95,17 +194,7 @@ export function createTerrain({ seed = 1, aspect = 1.3 } = {}) {
 
   const terrain = { width, length, seed, hills, cover, roads, bases, objective };
   deepFreezeData(terrain);
-  terrain.heightAt = (x, z) => {
-    let y = 0;
-    for (let i = 0; i < hills.length; i++) {
-      const m = hills[i];
-      const dx = x - m.x;
-      const dz = z - m.z;
-      const q = 1 - (dx * dx + dz * dz) / (m.r * m.r);
-      if (q > 0) y += m.h * q * q;
-    }
-    return y;
-  };
+  terrain.heightAt = heightField(terrain, seed);
   return Object.freeze(terrain);
 }
 

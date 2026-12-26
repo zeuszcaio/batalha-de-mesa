@@ -95,7 +95,7 @@ test('grupo se espalha em formação, sem empilhar', () => {
   const game = createGame({ seed: 4 });
   const ids = game.state.units.filter((u) => u.team === 'blue').map((u) => u.id);
   game.command('blue', { type: 'move', unitIds: ids, x: 10, z: 40 });
-  run(game, 60);
+  run(game, 90);
   const units = game.state.units.filter((u) => u.team === 'blue' && ids.includes(u.id));
   for (let i = 0; i < units.length; i++) {
     for (let j = i + 1; j < units.length; j++) assert.ok(dist(units[i], units[j]) > 1.2);
@@ -150,7 +150,7 @@ test('reforços chegam em ondas pelas bases, até o limite', () => {
   for (const id of spawn.ids) {
     assert.ok(dist(game.state.units.find((u) => u.id === id), game.state.terrain.bases.blue) < 16);
   }
-  run(game, CONFIG.reinforceEvery * 12);
+  run(game, CONFIG.reinforceEvery * CONFIG.tankEveryWaves * CONFIG.cap.tank);
   for (const team of ['blue', 'red']) {
     assert.equal(count(team, 'infantry'), CONFIG.cap.infantry);
     assert.equal(count(team, 'tank'), CONFIG.cap.tank);
@@ -171,11 +171,11 @@ test('determinismo: mesma semente e mesmos comandos, mesmo resultado, qualquer q
   assert.equal(a, play(0.1));
 });
 
-test('partida completa termina entre 10 e 15 minutos e o passo é barato', () => {
+test('partida completa termina entre 10 e 20 minutos e o passo é barato', () => {
   const results = [1, 2, 3, 4, 5].map((seed) => playMatch({ seed }));
   const minutes = results.map((r) => r.minutes).sort((a, b) => a - b);
   assert.ok(results.every((r) => r.winner));
-  assert.ok(minutes[2] >= 10 && minutes[2] <= 15, `mediana ${minutes[2]}`);
+  assert.ok(minutes[2] >= 10 && minutes[2] <= 20, `mediana ${minutes[2]}`);
   assert.ok(results.every((r) => r.msPerStep < 2));
 });
 

@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { createAI, DIFFICULTIES } from '../src/ai/ai.js';
+import { CONFIG } from '../src/core/config.js';
 
 const LEVELS = ['facil', 'medio', 'dificil'];
 
@@ -40,7 +41,7 @@ function run(ai, base, secs, dt = 0.5) {
 // última ordem de cada unidade
 function lastOrders(cmds) {
   const m = new Map();
-  for (const c of cmds) for (const id of c.unitIds) m.set(id, c);
+  for (const c of cmds) for (const id of c.unitIds ?? []) m.set(id, c);
   return m;
 }
 
@@ -101,7 +102,7 @@ test('não reemite ordens iguais', () => {
 test('sem ver nada, marcha para o ponto A e manda batedores ao campo inimigo', () => {
   for (const difficulty of LEVELS) {
     const cmds = run(createAI({ difficulty }), {}, 80);
-    const moves = cmds.filter((c) => c.type === 'move');
+    const moves = cmds.filter((c) => c.type === 'move' || c.type === 'attackMove');
     assert.ok(moves.some((c) => Math.hypot(c.x, c.z) < 12), `${difficulty} objetivo`);
     assert.ok(moves.some((c) => c.z > 15), `${difficulty} reconhecimento`);
   }
@@ -172,7 +173,7 @@ test('flanqueamento: só Médio e Difícil mandam esquadrão pelo lado', () => {
   const wide = (difficulty) => {
     const enemies = [enemy(500, 'infantry', 0, 2), enemy(501, 'infantry', 3, 3), enemy(502, 'infantry', -3, 3)];
     const cmds = run(createAI({ difficulty }), { own: army(18, 0), enemies }, 8);
-    return cmds.filter((c) => c.type === 'move' && Math.abs(c.x) > 22 && Math.abs(c.z) < 15).reduce((n, c) => n + c.unitIds.length, 0);
+    return cmds.filter((c) => c.type !== 'attack' && Math.abs(c.x) > 22 && Math.abs(c.z) < 15).reduce((n, c) => n + c.unitIds.length, 0);
   };
   assert.ok(wide('dificil') >= 4);
   assert.ok(wide('medio') >= 4);
@@ -223,4 +224,45 @@ test('funciona como time azul e para quando há vencedor', () => {
   assert.ok(cmds.some((c) => c.z > 0 && c.z < 30));
   view.winner = 'red';
   assert.deepEqual(createAI().update(view, 10), []);
+});
+
+const shop = (money, reason = {}) => Object.entries(CONFIG.shop).map(([id, i]) => {
+  const why = reason[id] ?? (money < i.cost ? 'Sem recursos' : '');
+  return { id, ...i, available: !why, reason: why };
+});
+const buys = (difficulty, { money = 1000, time = 200, ...rest } = {}) => {
+  const view = { ...makeView(rest), time, money, shop: shop(money, rest.reason) };
+  return createAI({ difficulty }).update(view, 1).filter((c) => c.type === 'buy').map((c) => c.item);
+};
+
+test('compra com o que a loja oferece e junta dinheiro quando falta', () => {
+  for (const l of LEVELS) {
+    assert.equal(buys(l).length, 1, l);
+    assert.deepEqual(buys(l, { money: 40 }), [], l);
+  }
+  assert.deepEqual(buys('facil', { time: 30 }), [], 'o Fácil demora a comprar');
+  assert.deepEqual(buys('dificil', { time: 0, money: 100 }), ['squad']);
+  // quer tanque e não tem o bastante: não gasta em esquadrão
+  assert.deepEqual(buys('dificil', { money: 200, own: army(18, 0) }), []);
+  assert.deepEqual(buys('dificil', { money: 400, own: army(18, 0) }), ['tank']);
+  assert.deepEqual(buys('dificil', { reason: { squad: 'Limite de tropas', tank: 'Limite de tropas' } }), []);
+});
+
+test('Difícil responde a tanques vistos comprando tanque', () => {
+  const enemies = [0, 1, 2].map((i) => enemy(500 + i, 'tank', i * 6, 0));
+  const view = { ...makeView({ own: army(12, 2), enemies }), money: 400, shop: shop(400) };
+  const ai = createAI({ difficulty: 'dificil' });
+  const bought = [0, 1, 2].flatMap((t) => ai.update({ ...view, time: 100 + t }, 1)).filter((c) => c.type === 'buy');
+  assert.ok(bought.some((c) => c.item === 'tank'));
+});
+
+test('comandos novos: avançar atacando, patrulha da reserva e recuo do tanque', () => {
+  const types = (difficulty) => new Set(run(createAI({ difficulty }), { own: army(24, 1) }, 4).map((c) => c.type));
+  assert.ok(types('dificil').has('attackMove'));
+  assert.ok(types('medio').has('patrol'));
+  assert.deepEqual([...types('facil')], ['move']);
+  const own = army(6, 1, 0, -10);
+  own[6].hp = 10;
+  const orders = lastOrders(run(createAI({ difficulty: 'dificil' }), { own, enemies: [enemy(500, 'tank', 0, 12)] }, 5));
+  assert.equal(orders.get(100).type, 'retreat');
 });

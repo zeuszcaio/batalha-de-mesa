@@ -73,7 +73,7 @@ export function createFog(terrain) {
           .replace('#include <color_fragment>', `#include <color_fragment>
   float seen = texture2D(fogMap, vFogUv).r;
   float gray = dot(diffuseColor.rgb, vec3(0.3, 0.55, 0.15));
-  vec3 hidden = mix(diffuseColor.rgb, vec3(gray) * vec3(0.8, 0.9, 1.15), 0.6) * 0.34;
+  vec3 hidden = mix(diffuseColor.rgb, vec3(gray) * vec3(0.8, 0.9, 1.15), 0.55) * 0.42;
   diffuseColor.rgb = mix(hidden, diffuseColor.rgb, seen);`);
       };
       return material;

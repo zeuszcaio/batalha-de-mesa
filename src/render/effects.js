@@ -20,22 +20,28 @@ export function createEffects(terrain) {
     alpha.setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute('alpha', alpha);
     const mesh = dynamicInstances(geo, new THREE.ShaderMaterial({
+    clipping: true, // o zoom recorta o campo
       blending,
       transparent: true,
       depthWrite: false,
       vertexShader: `
         attribute float alpha; varying float vAlpha; varying vec3 vColor; varying float vRim;
-        void main() {
+        #include <clipping_planes_pars_vertex>
+      void main() {
           vec4 mv = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
           vec3 n = normalize(normalMatrix * mat3(instanceMatrix) * normal);
           vRim = abs(dot(n, normalize(-mv.xyz)));
           vAlpha = alpha;
           vColor = instanceColor * (0.85 + 0.3 * normal.y);
           gl_Position = projectionMatrix * mv;
+          vec4 mvPosition = mv;
+          #include <clipping_planes_vertex>
         }`,
       fragmentShader: `
         varying float vAlpha; varying vec3 vColor; varying float vRim;
-        void main() {
+        #include <clipping_planes_pars_fragment>
+      void main() {
+        #include <clipping_planes_fragment>
           gl_FragColor = vec4(vColor, vAlpha * smoothstep(0.0, 0.85, vRim));
           #include <colorspace_fragment>
         }`,

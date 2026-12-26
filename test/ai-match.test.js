@@ -41,7 +41,7 @@ function series(strong, weak, seeds, t) {
     t.diagnostic(`semente ${seed}: ${strong}=${strongIsBlue ? 'azul' : 'vermelho'} vencedor=${won ? strong : weak} ${r.minutes.toFixed(1)} min placar ${Math.floor(r.score.blue)}x${Math.floor(r.score.red)}`);
   }
   const avg = times.reduce((a, b) => a + b, 0) / times.length;
-  t.diagnostic(`${strong} venceu ${wins}/${seeds}; duração média ${avg.toFixed(1)} min (mín ${Math.min(...times).toFixed(1)}, máx ${Math.max(...times).toFixed(1)}; meta 10-15)`);
+  t.diagnostic(`${strong} venceu ${wins}/${seeds}; duração média ${avg.toFixed(1)} min (mín ${Math.min(...times).toFixed(1)}, máx ${Math.max(...times).toFixed(1)}; meta 10-20)`);
   return { wins, avg };
 }
 
@@ -53,6 +53,23 @@ test('Difícil vence Fácil na maioria das sementes, alternando lados', { skip }
 test('Difícil vence Médio e Médio vence Fácil mais do que perde', { skip }, (t) => {
   assert.ok(series('dificil', 'medio', 12, t).wins >= 7);
   assert.ok(series('medio', 'facil', 12, t).wins >= 7);
+});
+
+test('a IA compra tropas durante a partida, em todos os níveis', { skip }, () => {
+  for (const level of ['facil', 'medio', 'dificil']) {
+    const game = createGame({ seed: 3 });
+    const ai = createAI({ team: 'blue', difficulty: level, seed: 3 });
+    let bought = 0;
+    for (let i = 0; i < 1200; i++) {
+      for (const c of ai.update(game.getView('blue'), DT)) {
+        const ok = game.command('blue', c);
+        if (c.type === 'buy') { assert.ok(ok, 'só compra o que pode'); bought++; }
+      }
+      game.step(DT);
+      game.drainEvents();
+    }
+    assert.ok(bought >= 2, `${level}: ${bought}`);
+  }
 });
 
 test('anti-trapaça: mover inimigo escondido não muda os comandos da IA', { skip }, () => {

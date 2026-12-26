@@ -4,6 +4,8 @@ import { coverAt, onRoad } from './terrain.js';
 
 const HEIGHT_CELL = 2;
 const NAV_CELL = 3;
+const HEURISTIC_WEIGHT = 1.3;  // A* um pouco guloso: visita bem menos células no mapa grande
+const PATH_CACHE = 16;         // caminhos recentes, reaproveitados por colegas de grupo
 
 export function createGrid(terrain) {
   const hw = terrain.width / 2;
@@ -136,12 +138,21 @@ export function createGrid(terrain) {
     return top;
   }
 
+  const recent = [];
+  let recentAt = 0;
+
   /** Lista de pontos {x,z} do início (exclusivo) até o destino (inclusivo). */
   function findPath(type, ax, az, bx, bz) {
     const goal = { x: bx, z: bz };
     const straight = Math.hypot(bx - ax, bz - az);
     const minCost = 1 / CONFIG.roadSpeed;
     if (straight < NAV_CELL * 2 || lineCost(type, ax, az, bx, bz) <= straight * 1.02) return [goal];
+    // Quem sai de perto e vai para perto usa o mesmo caminho, só com o fim trocado.
+    for (const r of recent) {
+      if (r.type === type && Math.hypot(r.ax - ax, r.az - az) < 6 && Math.hypot(r.bx - bx, r.bz - bz) < 9) {
+        return [...r.path.slice(0, -1), goal];
+      }
+    }
     const start = toCell(ax, az);
     const end = toCell(bx, bz);
     const ei = end % nx;
@@ -177,7 +188,7 @@ export function createGrid(terrain) {
           came[next] = id;
           const ax2 = Math.abs(ii - ei);
           const az2 = Math.abs(jj - ej);
-          const h = (Math.max(ax2, az2) + (Math.SQRT2 - 1) * Math.min(ax2, az2)) * NAV_CELL * minCost;
+          const h = (Math.max(ax2, az2) + (Math.SQRT2 - 1) * Math.min(ax2, az2)) * NAV_CELL * minCost * HEURISTIC_WEIGHT;
           push(next, total + h);
         }
       }
@@ -201,6 +212,7 @@ export function createGrid(terrain) {
       path.push({ x: from.x, z: from.z });
       k = best + 1;
     }
+    if (path.length > 1) recent[recentAt++ % PATH_CACHE] = { type, ax, az, bx, bz, path };
     return path;
   }
 

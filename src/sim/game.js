@@ -6,7 +6,7 @@ import { createGrid } from './grid.js';
 import { createSnapshot, visibleEnemies, TARGET_HEIGHT } from './sight.js';
 
 const VISION_TICKS = 4; // ~5 Hz
-const PATHS_PER_TICK = 4;
+const PATHS_PER_TICK = 3;
 const MAX_EVENTS = 4000;
 
 const wrapAngle = (a) => {
@@ -44,6 +44,8 @@ export function createGame({ seed = 1, aspect = 1.3 } = {}) {
   let nextId = 1;
   let waveCount = 0;
   let nextWave = CONFIG.reinforceEvery;
+  const money = { blue: CONFIG.startMoney, red: CONFIG.startMoney };
+  const purchases = { blue: 0, red: 0 };
 
   const maxX = terrain.width / 2 - 1;
   const maxZ = terrain.length / 2 - 1;
@@ -71,6 +73,7 @@ export function createGame({ seed = 1, aspect = 1.3 } = {}) {
       speedNow: 0,
       inCover: false,
       order: null,
+      holdFire: false,
     };
     unit.inCover = coverAt(terrain, unit.x, unit.z) !== null;
     state.units.push(unit);
@@ -100,22 +103,51 @@ export function createGame({ seed = 1, aspect = 1.3 } = {}) {
     return n;
   }
 
-  // As duas bases usam posições espelhadas.
-  function spawn(team, infantry, tanks) {
+  // As duas bases usam posições espelhadas. `first` desloca as vagas para compras seguidas não empilharem.
+  function spawn(team, infantry, tanks, first = 0) {
     const base = terrain.bases[team];
     const s = team === 'blue' ? 1 : -1;
     const ids = [];
     for (let i = 0; i < tanks; i++) {
-      const col = i % 3;
+      const k = i + first;
+      const col = k % 3;
       const off = col === 0 ? 0 : col === 1 ? -7 : 7;
-      ids.push(addUnit(team, 'tank', base.x + s * off, base.z + s * (4 + Math.floor(i / 3) * 6)).id);
+      ids.push(addUnit(team, 'tank', base.x + s * off, base.z + s * (4 + (Math.floor(k / 3) % 2) * 6)).id);
     }
     for (let i = 0; i < infantry; i++) {
-      const col = (i % 8) - 3.5;
-      const row = Math.floor(i / 8);
+      const k = i + first * 4;
+      const col = (k % 8) - 3.5;
+      const row = Math.floor(k / 8) % 4;
       ids.push(addUnit(team, 'infantry', base.x + s * col * 2.4, base.z - s * (2 + row * 2.4)).id);
     }
     if (ids.length) emit({ type: 'spawn', team, ids });
+  }
+
+  // ---------- economia ----------
+  const incomeOf = (team) => CONFIG.income.base + (state.control === team ? CONFIG.income.objective : 0);
+
+  function blockedReason(team, item) {
+    if (countOf(team, item.unit) + item.count > CONFIG.cap[item.unit]) return 'Limite de tropas';
+    if (money[team] < item.cost - 1e-6) return 'Sem recursos';
+    return '';
+  }
+
+  function buy(team, id) {
+    if (!Object.hasOwn(CONFIG.shop, id)) return false;
+    const item = CONFIG.shop[id];
+    if (blockedReason(team, item)) return false;
+    money[team] = Math.max(0, money[team] - item.cost);
+    const first = purchases[team]++ % 6;
+    if (item.unit === 'tank') spawn(team, 0, item.count, first);
+    else spawn(team, item.count, 0, first);
+    return true;
+  }
+
+  function shopOf(team) {
+    return Object.entries(CONFIG.shop).map(([id, item]) => {
+      const reason = blockedReason(team, item);
+      return { id, label: item.label, cost: item.cost, count: item.count, unit: item.unit, available: !reason, reason };
+    });
   }
 
   function reinforce() {
@@ -232,38 +264,99 @@ export function createGame({ seed = 1, aspect = 1.3 } = {}) {
     return result;
   }
 
+  // Coloca a unidade na ordem atual (caminho calculado aos poucos).
+  function startOrder(unit, type, x, z, queue = [], extra = null) {
+    unit.order = { type, x, z, queue, ...extra };
+    setDestination(unit, x, z);
+  }
+
+  function halt(unit, order = null) {
+    unit.order = order;
+    const mind = minds.get(unit.id);
+    mind.path = null;
+    mind.halted = false;
+  }
+
+  // Unidade com deslocamento em andamento, ao qual dá para acrescentar pontos.
+  const travelling = (u) => u.order !== null && u.order.type !== 'hold';
+
+  // move / attackMove / patrol: substitui a ordem ou, com queue, acrescenta um ponto de passagem.
+  function travel(units, type, x, z, queued) {
+    // A formação de um ponto na fila parte de onde cada unidade vai estar antes dele.
+    const anchors = units.map((u) => {
+      const last = queued && travelling(u) ? u.order.queue.at(-1) ?? u.order : u;
+      return { id: u.id, type: u.type, x: last.x, z: last.z };
+    });
+    const slots = formation(anchors, x, z);
+    let accepted = false;
+    units.forEach((u, i) => {
+      const slot = slots[i];
+      if (queued && travelling(u)) {
+        const { queue } = u.order;
+        if (queue.length >= CONFIG.maxQueue) return;
+        // Em patrulha, o ponto novo entra no ciclo, antes da volta à origem.
+        const patrolling = u.order.type === 'patrol';
+        const point = { type: patrolling ? 'patrol' : type, x: slot.x, z: slot.z };
+        const origin = patrolling ? queue.findIndex((p) => p.origin) : -1;
+        if (origin >= 0) queue.splice(origin, 0, point);
+        else queue.push(point);
+      } else if (type !== 'patrol' && u.order?.type === type && Math.hypot(u.order.x - slot.x, u.order.z - slot.z) < 1.5) {
+        u.order.queue = []; // ordem repetida não recalcula o caminho
+      } else {
+        const queue = type === 'patrol' ? [{ type, x: u.x, z: u.z, origin: true }] : [];
+        startOrder(u, type, slot.x, slot.z, queue);
+      }
+      accepted = true;
+    });
+    return accepted;
+  }
+
   function command(team, cmd) {
-    if (state.winner || !cmd || !Array.isArray(cmd.unitIds)) return;
+    if (state.winner || !cmd || !TEAMS.includes(team)) return false;
+    if (cmd.type === 'buy') return buy(team, cmd.item);
+    if (!Array.isArray(cmd.unitIds)) return false;
     const units = [];
     for (const id of new Set(cmd.unitIds)) {
       const u = byId.get(id);
-      if (u && u.team === team) units.push(u);
+      if (u && u.team === team && u.hp > 0) units.push(u);
     }
-    if (!units.length) return;
-    if (cmd.type === 'stop') {
-      for (const u of units) {
-        u.order = null;
-        minds.get(u.id).path = null;
+    if (!units.length) return false;
+    switch (cmd.type) {
+      case 'stop':
+        for (const u of units) halt(u);
+        return true;
+      case 'hold':
+        for (const u of units) halt(u, { type: 'hold', x: u.x, z: u.z, queue: [] });
+        return true;
+      case 'holdFire':
+        if (typeof cmd.value !== 'boolean') return false;
+        for (const u of units) u.holdFire = cmd.value;
+        return true;
+      case 'retreat': {
+        const base = terrain.bases[team];
+        const slots = formation(units, base.x, base.z - (team === 'blue' ? 6 : -6));
+        units.forEach((u, i) => {
+          if (u.order?.type !== 'retreat') startOrder(u, 'retreat', slots[i].x, slots[i].z);
+        });
+        return true;
       }
-    } else if (cmd.type === 'move') {
-      if (!Number.isFinite(cmd.x) || !Number.isFinite(cmd.z)) return;
-      const slots = formation(units, cmd.x, cmd.z);
-      units.forEach((u, i) => {
-        const { x, z } = slots[i];
-        // Ordem repetida não recalcula o caminho.
-        if (u.order?.type === 'move' && Math.hypot(u.order.x - x, u.order.z - z) < 1.5) return;
-        u.order = { type: 'move', x, z };
-        setDestination(u, x, z);
-      });
-    } else if (cmd.type === 'attack') {
-      const target = byId.get(cmd.targetId);
-      if (!target || target.team === team || !vision[team].ids.has(target.id)) return;
-      for (const u of units) {
-        if (u.order?.type === 'attack' && u.order.targetId === target.id) continue;
+      case 'move':
+      case 'attackMove':
+      case 'patrol':
+        if (!Number.isFinite(cmd.x) || !Number.isFinite(cmd.z)) return false;
+        return travel(units, cmd.type, cmd.x, cmd.z, cmd.queue === true);
+      case 'attack': {
+        const target = byId.get(cmd.targetId);
+        if (!target || target.team === team || !vision[team].ids.has(target.id)) return false;
         const seen = vision[team].seenAt.get(target.id);
-        u.order = { type: 'attack', targetId: target.id, x: seen.x, z: seen.z };
-        setDestination(u, seen.x, seen.z);
+        for (const u of units) {
+          if (u.order?.type === 'attack' && u.order.targetId === target.id) continue;
+          startOrder(u, 'attack', seen.x, seen.z, [], { targetId: target.id });
+        }
+        return true;
       }
+      default:
+        return false;
     }
   }
 
@@ -291,6 +384,7 @@ export function createGame({ seed = 1, aspect = 1.3 } = {}) {
     const candidates = [];
     for (const e of state.units) {
       if (e.team === unit.team || e.hp <= 0 || !seen.has(e.id)) continue;
+      if (unit.holdFire && unit.order?.targetId !== e.id) continue;
       if (onlyType && e.type !== onlyType) continue;
       const range = maxRange ?? weaponRange(unit, e);
       const d = Math.hypot(e.x - unit.x, e.z - unit.z);
@@ -369,6 +463,12 @@ export function createGame({ seed = 1, aspect = 1.3 } = {}) {
     const c = CONFIG[unit.type];
     mind.cooldown -= dt;
     mind.mgCooldown -= dt;
+    // Cessar fogo: só atira em alvo de uma ordem de ataque explícita.
+    if (unit.holdFire && unit.order?.type !== 'attack') {
+      mind.target = mind.mgTarget = null;
+      if (unit.type === 'tank') unit.turretHeading = turnToward(unit.turretHeading, unit.heading, c.turretRate * dt);
+      return;
+    }
     const reacquire = (tickCount + unit.id) % 5 === 0;
     if (unit.type === 'infantry') {
       let target = aliveTarget(unit, mind.target);
@@ -413,9 +513,29 @@ export function createGame({ seed = 1, aspect = 1.3 } = {}) {
   }
 
   // ---------- movimento ----------
+  // Terminou o destino atual: segue para o próximo ponto da fila. Na patrulha, o ponto volta ao fim.
   function finishOrder(unit, mind) {
-    unit.order = null;
-    mind.path = null;
+    const done = unit.order;
+    const { queue } = done;
+    if (!queue.length) {
+      unit.order = null;
+      mind.path = null;
+      return;
+    }
+    const next = queue.shift();
+    if (done.type === 'patrol') {
+      queue.push({ type: 'patrol', x: done.x, z: done.z, ...(done.origin && { origin: true }) });
+    } else if (next.type === 'patrol' && !queue.some((p) => p.origin)) {
+      queue.push({ type: 'patrol', x: unit.x, z: unit.z, origin: true });
+    }
+    startOrder(unit, next.type, next.x, next.z, queue, next.origin ? { origin: true } : null);
+  }
+
+  // Avançar atacando: para enquanto há inimigo ao alcance das armas.
+  function engaged(unit, mind) {
+    const tank = unit.type === 'tank';
+    if (aliveTarget(unit, mind.target, tank ? CONFIG.tank.range : undefined)) return true;
+    return tank && aliveTarget(unit, mind.mgTarget, CONFIG.tank.mgRange) !== null;
   }
 
   // Ordem de ataque: acompanha o alvo só enquanto ele está visível.
@@ -445,6 +565,10 @@ export function createGame({ seed = 1, aspect = 1.3 } = {}) {
     const c = CONFIG[unit.type];
     const tank = unit.type === 'tank';
     if (unit.order?.type === 'attack') followTarget(unit, mind);
+    else if (unit.order?.type === 'attackMove') {
+      mind.halted = engaged(unit, mind);
+      if (mind.halted) mind.stallTime = 0;
+    }
     let wanted = 0;
     let desired = unit.heading;
     if (unit.order && mind.path && !mind.halted) {
@@ -468,7 +592,7 @@ export function createGame({ seed = 1, aspect = 1.3 } = {}) {
         mind.stallX = unit.x;
         mind.stallZ = unit.z;
       }
-      const near = stuck && unit.order.type === 'move' && toGoal < (tank ? 14 : 9);
+      const near = stuck && unit.order.type !== 'attack' && toGoal < (tank ? 14 : 9);
       const arrived = near || (last && d < (tank ? 1.2 : 0.5));
       if (stuck && !arrived) setDestination(unit, mind.goalX, mind.goalZ);
       if (arrived) finishOrder(unit, mind);
@@ -554,26 +678,29 @@ export function createGame({ seed = 1, aspect = 1.3 } = {}) {
   // ---------- objetivo ----------
   function objective(dt) {
     const o = terrain.objective;
-    let blue = false;
-    let red = false;
+    let blue = 0;
+    let red = 0;
     for (const u of state.units) {
       const dx = u.x - o.x;
       const dz = u.z - o.z;
       if (dx * dx + dz * dz > o.r * o.r) continue;
-      if (u.team === 'blue') blue = true;
-      else red = true;
+      if (u.team === 'blue') blue++;
+      else red++;
     }
     const control = blue && red ? 'contested' : blue ? 'blue' : red ? 'red' : 'neutral';
     if (control !== state.control) {
       state.control = control;
       emit({ type: 'control', control });
     }
-    if (control === 'blue' || control === 'red') {
-      state.score[control] += CONFIG.pointsPerSecond * dt;
-      if (state.score[control] >= state.goal - 1e-9) {
-        state.score[control] = state.goal;
-        state.winner = control;
-        emit({ type: 'win', team: control });
+    // Prorrogação: para a partida não se arrastar, a maioria pontua mesmo em disputa.
+    let scorer = control === 'blue' || control === 'red' ? control : null;
+    if (control === 'contested' && state.time > CONFIG.overtime && blue !== red) scorer = blue > red ? 'blue' : 'red';
+    if (scorer) {
+      state.score[scorer] += CONFIG.pointsPerSecond * dt;
+      if (state.score[scorer] >= state.goal - 1e-9) {
+        state.score[scorer] = state.goal;
+        state.winner = scorer;
+        emit({ type: 'win', team: scorer });
       }
     }
   }
@@ -611,6 +738,7 @@ export function createGame({ seed = 1, aspect = 1.3 } = {}) {
     resolveShells();
     removeDead();
     objective(dt);
+    for (const team of TEAMS) money[team] += incomeOf(team) * dt;
   }
 
   function step(dt) {
@@ -622,7 +750,8 @@ export function createGame({ seed = 1, aspect = 1.3 } = {}) {
     }
   }
 
-  const copyUnit = (u) => ({ ...u, order: u.order ? { ...u.order } : null });
+  const copyOrder = (o) => ({ ...o, queue: o.queue.map((p) => ({ ...p })) });
+  const copyUnit = (u) => ({ ...u, order: u.order ? copyOrder(u.order) : null });
 
   function getView(team) {
     const { snapshot, ids } = vision[team];
@@ -631,7 +760,7 @@ export function createGame({ seed = 1, aspect = 1.3 } = {}) {
     for (const u of state.units) {
       if (u.team === team) own.push(copyUnit(u));
       else if (ids.has(u.id)) {
-        const { order, ...visible } = u;
+        const { order, holdFire, ...visible } = u;
         enemies.push(visible);
       }
     }
@@ -642,6 +771,9 @@ export function createGame({ seed = 1, aspect = 1.3 } = {}) {
       score: { ...state.score },
       control: state.control,
       winner: state.winner,
+      money: Math.floor(money[team] + 1e-6),
+      income: incomeOf(team),
+      shop: shopOf(team),
       terrain,
       own,
       enemies,

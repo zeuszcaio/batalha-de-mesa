@@ -60,7 +60,7 @@ test('View entrega cópias e terreno imutável', () => {
 
 test('atacar alvo invisível é ignorado; alvo que some não continua rastreado', () => {
   const game = createGame({ seed: 5 });
-  const [blue, red] = scenario(game, [['blue', 'infantry', 0, 70], ['red', 'infantry', 0, -70]]);
+  const [blue, red] = scenario(game, [['blue', 'infantry', 0, 40], ['red', 'infantry', 0, -70]]);
   game.command('blue', { type: 'attack', unitIds: [blue.id], targetId: red.id });
   assert.equal(blue.order, null);
 

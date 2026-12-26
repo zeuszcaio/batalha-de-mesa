@@ -26,10 +26,12 @@ function healthBars() {
   frac.setUsage(THREE.DynamicDrawUsage);
   geo.setAttribute('frac', frac);
   const mat = new THREE.ShaderMaterial({
+    clipping: true, // o zoom recorta o campo
     depthWrite: false,
     transparent: true,
     vertexShader: `
       attribute float frac; varying vec2 vUv; varying float vFrac;
+      #include <clipping_planes_pars_vertex>
       void main() {
         vUv = uv; vFrac = frac;
         vec4 center = modelViewMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
@@ -37,10 +39,14 @@ function healthBars() {
         float w = length(instanceMatrix[0].xyz);
         center.xy += position.xy * vec2(w, 0.42) * s;
         gl_Position = projectionMatrix * center;
+        vec4 mvPosition = center;
+        #include <clipping_planes_vertex>
       }`,
     fragmentShader: `
       varying vec2 vUv; varying float vFrac;
+      #include <clipping_planes_pars_fragment>
       void main() {
+        #include <clipping_planes_fragment>
         vec3 c = vFrac > 0.6 ? vec3(0.35, 0.9, 0.3) : vFrac > 0.3 ? vec3(1.0, 0.75, 0.1) : vec3(1.0, 0.25, 0.15);
         bool edge = vUv.y < 0.14 || vUv.y > 0.86;
         gl_FragColor = vec4(!edge && vUv.x < vFrac ? c : vec3(0.02), 0.95);
@@ -66,7 +72,7 @@ export function createUnits(terrain, fx) {
   const ringGeo = new THREE.RingGeometry(0.8, 1, 28).rotateX(-Math.PI / 2);
   const rings = dynamicInstances(ringGeo, new THREE.MeshBasicMaterial({
     side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
-  }), INF_CAP + TANK_CAP + 12);
+  }), INF_CAP + TANK_CAP + 12 + 400);
   const bars = healthBars();
   // anel tracejado sob as unidades selecionadas
   const dashes = [];
@@ -75,6 +81,56 @@ export function createUnits(terrain, fx) {
     side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -5, polygonOffsetUnits: -5,
   }), INF_CAP + TANK_CAP);
   group.add(infantry, ghost, hull, turret, barrel, rings, selRings, bars.mesh);
+
+  // trajetos das unidades selecionadas: tracejado no chão, passando por cada ponto de passagem
+  const PATH_VERTS = 18000;
+  const pathGeo = new THREE.BufferGeometry();
+  const pathPos = new THREE.BufferAttribute(new Float32Array(PATH_VERTS * 3), 3);
+  const pathCol = new THREE.BufferAttribute(new Float32Array(PATH_VERTS * 3), 3);
+  pathPos.setUsage(THREE.DynamicDrawUsage);
+  pathCol.setUsage(THREE.DynamicDrawUsage);
+  pathGeo.setAttribute('position', pathPos);
+  pathGeo.setAttribute('color', pathCol);
+  pathGeo.setDrawRange(0, 0);
+  const paths = new THREE.Mesh(pathGeo, new THREE.MeshBasicMaterial({
+    vertexColors: true, side: THREE.DoubleSide, transparent: true, opacity: 0.8, depthWrite: false, depthTest: false,
+  }));
+  paths.frustumCulled = false;
+  paths.renderOrder = 2;
+  group.add(paths);
+  let nPath = 0;
+
+  function vertex(x, z, color) {
+    pathPos.array.set([x, terrain.heightAt(x, z) + 0.45, z], nPath * 3);
+    pathCol.array.set([color.r, color.g, color.b], nPath * 3);
+    nPath++;
+  }
+
+  function dashed(a, b, color) {
+    const length = Math.hypot(b.x - a.x, b.z - a.z);
+    if (length < 0.5) return;
+    const dx = (b.x - a.x) / length, dz = (b.z - a.z) / length;
+    const w = 0.22 * size;
+    for (let d = 0; d < length && nPath + 6 <= PATH_VERTS; d += 4) {
+      const e = Math.min(length, d + 2.4);
+      const x0 = a.x + dx * d, z0 = a.z + dz * d, x1 = a.x + dx * e, z1 = a.z + dz * e;
+      vertex(x0 - dz * w, z0 + dx * w, color); vertex(x1 - dz * w, z1 + dx * w, color); vertex(x1 + dz * w, z1 - dx * w, color);
+      vertex(x0 - dz * w, z0 + dx * w, color); vertex(x1 + dz * w, z1 - dx * w, color); vertex(x0 + dz * w, z0 - dx * w, color);
+    }
+  }
+
+  function drawPath(u) {
+    const o = u.order;
+    if (!o || o.type === 'hold' || !Number.isFinite(o.x)) return;
+    const v = visuals.get(u.id) ?? u;
+    let from = v;
+    for (const point of [o, ...(o.queue ?? [])]) {
+      const color = colors.order[point.type] ?? colors.move;
+      dashed(from, point, color);
+      ring(point.x, point.z, 1.1 * size, color, 0.5);
+      from = point;
+    }
+  }
 
   // círculo de arraste: fita que acompanha o relevo
   const SEG = 72;
@@ -98,6 +154,10 @@ export function createUnits(terrain, fx) {
     tankBlue: new THREE.Color(0x5a92f4), tankRed: new THREE.Color(0xe65a4a),
     selected: new THREE.Color(0xfff27a), hoverOwn: new THREE.Color(0x9ff4ff), hoverEnemy: new THREE.Color(0xff6a3d),
     move: new THREE.Color(0x7dff8a), attack: new THREE.Color(0xff5040),
+    order: {
+      move: new THREE.Color(0x7dff8a), attack: new THREE.Color(0xff5040), attackMove: new THREE.Color(0xffa531),
+      patrol: new THREE.Color(0x4fe8ff), retreat: new THREE.Color(0xf4f4f4),
+    },
     wreck: new THREE.Color(0x26211d), fallenBlue: new THREE.Color(0x1c3058), fallenRed: new THREE.Color(0x52201c),
   };
   const visuals = new Map(); // id -> estado interpolado
@@ -224,6 +284,10 @@ export function createUnits(terrain, fx) {
       for (const u of view.own) drawUnit(u, true);
       for (const u of view.enemies) drawUnit(u, false);
       visuals.forEach(sweep);
+      nPath = 0;
+      if (selected) for (const u of view.own) if (selected.has(u.id)) drawPath(u);
+      pathGeo.setDrawRange(0, nPath);
+      pathPos.needsUpdate = pathCol.needsUpdate = true;
 
       for (const f of fallen) {
         if (f.age >= FALLEN_TIME) continue;
@@ -243,7 +307,7 @@ export function createUnits(terrain, fx) {
         if (o.age >= 1.2) continue;
         o.age += dt;
         const t = Math.min(1, o.age / 1.2);
-        const color = o.kind === 'attack' ? colors.attack : colors.move;
+        const color = colors.order[o.kind] ?? colors.move;
         ring(o.x, o.z, 3.6 - 2.6 * Math.min(1, t * 1.6), color, 0.4);
         if (t < 0.8) ring(o.x, o.z, 0.7, color, 0.45);
       }

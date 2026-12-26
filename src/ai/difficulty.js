@@ -2,6 +2,13 @@
 export const DIFFICULTIES = {
   facil: {
     label: 'Fácil',
+    buyDelay: 90,         // s até começar a comprar
+    buyReserve: 80,       // recursos que ficam parados antes de comprar
+    infantryPerTank: 16,
+    counter: false,       // compra tanques conforme os que viu
+    attackMove: false,
+    patrolReserve: false,
+    tankRetreat: false,
     interval: 4.0,        // s entre decisões
     reaction: 5.0,        // s até reagir a um inimigo recém-visto
     memory: 10,           // s até esquecer a última posição vista
@@ -23,6 +30,13 @@ export const DIFFICULTIES = {
   },
   medio: {
     label: 'Médio',
+    buyDelay: 20,
+    buyReserve: 30,
+    infantryPerTank: 10,
+    counter: false,
+    attackMove: true,
+    patrolReserve: true,
+    tankRetreat: false,
     interval: 2.0,
     reaction: 2.0,
     memory: 25,
@@ -44,6 +58,13 @@ export const DIFFICULTIES = {
   },
   dificil: {
     label: 'Difícil',
+    buyDelay: 0,
+    buyReserve: 0,
+    infantryPerTank: 8,
+    counter: true,
+    attackMove: true,
+    patrolReserve: false,
+    tankRetreat: true,
     interval: 1.0,
     reaction: 0.5,
     memory: 40,

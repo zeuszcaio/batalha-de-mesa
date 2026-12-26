@@ -17,7 +17,7 @@
   #hint { position: fixed; left: 12px; bottom: 10px; z-index: 1; font-size: .85rem; color: #9fb0c6; pointer-events: none; }
   [hidden] { display: none !important; }
 </style>
-<script type="importmap">{ "imports": { "three": "./vendor/three.module.js" } }</script>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.js?v=3","./assets/pedra.js":"./assets/pedra.js?v=3","./src/ai/ai.js":"./src/ai/ai.js?v=3","./src/ai/difficulty.js":"./src/ai/difficulty.js?v=3","./src/ai/tactics.js":"./src/ai/tactics.js?v=3","./src/app.js":"./src/app.js?v=3","./src/audio/sound.js":"./src/audio/sound.js?v=3","./src/audio/synth.js":"./src/audio/synth.js?v=3","./src/controls/gestures.js":"./src/controls/gestures.js?v=3","./src/controls/zoom.js":"./src/controls/zoom.js?v=3","./src/core/config.js":"./src/core/config.js?v=3","./src/desktop.js":"./src/desktop.js?v=3","./src/render/assets.js":"./src/render/assets.js?v=3","./src/render/clouds.js":"./src/render/clouds.js?v=3","./src/render/effects.js":"./src/render/effects.js?v=3","./src/render/field.js":"./src/render/field.js?v=3","./src/render/fogofwar.js":"./src/render/fogofwar.js?v=3","./src/render/ground.js":"./src/render/ground.js?v=3","./src/render/scenery.js":"./src/render/scenery.js?v=3","./src/render/tankmodel.js":"./src/render/tankmodel.js?v=3","./src/render/units.js":"./src/render/units.js?v=3","./src/render/util.js":"./src/render/util.js?v=3","./src/render/vegetation.js":"./src/render/vegetation.js?v=3","./src/sim/game.js":"./src/sim/game.js?v=3","./src/sim/grid.js":"./src/sim/grid.js?v=3","./src/sim/rng.js":"./src/sim/rng.js?v=3","./src/sim/sight.js":"./src/sim/sight.js?v=3","./src/sim/terrain.js":"./src/sim/terrain.js?v=3","./src/ui/panel.js":"./src/ui/panel.js?v=3","./src/version.js":"./src/version.js?v=3","./src/xr/anchor.js":"./src/xr/anchor.js?v=3","./src/xr/input.js":"./src/xr/input.js?v=3","./src/xr/placement.js":"./src/xr/placement.js?v=3","./vendor/three.core.js":"./vendor/three.core.js?v=3","./vendor/three.module.js":"./vendor/three.module.js?v=3"}}</script>
 </head>
 <body>
 <div id="home">
@@ -26,8 +26,9 @@
   <button id="xr" disabled>Verificando o óculos…</button>
   <button id="pc" class="alt">Testar no PC (sem óculos)</button>
   <p id="msg" role="status"></p>
+  <p id="version"></p>
 </div>
-<div id="hint" hidden>Clique: selecionar e dar ordens · arraste: grupo · botão direito: girar · roda: zoom · WASD: mover · Esc: limpar · P: pausar</div>
-<script type="module" src="./src/app.js"></script>
+<div id="hint" hidden>Clique: selecionar e dar ordens · arraste: grupo · botão direito: girar · roda: zoom da câmera · Z/X: zoom do mapa · IJKL: arrastar o mapa · WASD: mover · Esc: limpar · P: pausar</div>
+<script type="module">import './src/app.js';</script>
 </body>
 </html>
